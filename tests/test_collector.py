@@ -827,6 +827,48 @@ class FreeClashNodeSourceTests(unittest.TestCase):
                          "https://node.freeclashnode.com/uploads/2026/11/4-20261121.txt")
 
 
+class SfdrSourceTests(unittest.TestCase):
+    """sfdr 每日源（2026-12-01 用户批准）：白名单与日期地址规律。"""
+
+    def test_host_allowlisted_exactly(self):
+        self.assertTrue(collector.is_allowed_source_url(
+            "https://sfdr.zaixianyouxi.dpdns.org/uploads/2026/11/20261130.txt"))
+        # 子域/仿冒主机不放行。
+        self.assertFalse(collector.is_allowed_source_url(
+            "https://evil.sfdr.zaixianyouxi.dpdns.org/uploads/x.txt"))
+        self.assertFalse(collector.is_allowed_source_url(
+            "https://sfdr.zaixianyouxi.dpdns.org.evil.com/uploads/x.txt"))
+        self.assertFalse(collector.is_allowed_source_url(
+            "http://sfdr.zaixianyouxi.dpdns.org/uploads/x.txt"))
+
+    def test_fallback_url_shape_two_digit_month(self):
+        import datetime as _dt
+        urls = collector.sfdr_fallback_urls(_dt.date(2026, 11, 30))
+        self.assertEqual(urls, [
+            "https://sfdr.zaixianyouxi.dpdns.org/uploads/2026/11/20261130.txt"])
+
+    def test_fallback_url_shape_single_digit_month_has_padded_variant(self):
+        import datetime as _dt
+        urls = collector.sfdr_fallback_urls(_dt.date(2026, 9, 13))
+        self.assertEqual(urls[0],
+                         "https://sfdr.zaixianyouxi.dpdns.org/uploads/2026/9/20260913.txt")
+        self.assertIn(
+            "https://sfdr.zaixianyouxi.dpdns.org/uploads/2026/09/20260913.txt",
+            urls)
+
+    def test_resolve_covers_today_and_yesterday(self):
+        import datetime as _dt
+        urls = collector.resolve_sfdr_sources(_dt.datetime(2026, 12, 1, 5, 0))
+        self.assertIn(
+            "https://sfdr.zaixianyouxi.dpdns.org/uploads/2026/12/20261201.txt",
+            urls)
+        self.assertIn(
+            "https://sfdr.zaixianyouxi.dpdns.org/uploads/2026/11/20261130.txt",
+            urls)
+        self.assertTrue(all(
+            collector.is_allowed_source_url(u) for u in urls))
+
+
 class ClashYamlTests(unittest.TestCase):
     """Clash YAML 订阅转换：协议映射、跳过规则与真实文件形态。"""
 

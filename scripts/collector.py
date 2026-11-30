@@ -1598,9 +1598,13 @@ def test_node(line: str):
 # 大批可连）；链接为按月目录的快照地址，失效后该源自然无产出。
 # freeclashnode 两主机：2026-11-22 用户批准加入（普通源）。其节点
 # 文件链接带日期、每日更换，由 resolve_freeclashnode_sources 解析。
+# sfdr.zaixianyouxi.dpdns.org：TG-NAV/clashnode 每日节点文件主机，
+# 2026-12-01 用户批准加入（普通源）。文件链接同样带日期、每日更换，
+# 由 resolve_sfdr_sources 按日期规律解析（只要 .txt URI 列表）。
 EXTRA_SOURCE_HOSTS = {"aa.mibei77.com", "tian.zmxoo.xyz",
                       "node.freeclashnode.com", "www.freeclashnode.com",
-                      "blog.banyunxiaoxi.icu", "t.me"}
+                      "blog.banyunxiaoxi.icu", "t.me",
+                      "sfdr.zaixianyouxi.dpdns.org"}
 
 
 def is_allowed_source_url(url: str) -> bool:
@@ -1790,6 +1794,40 @@ def resolve_freeclashnode_sources(now: datetime.datetime) -> list[str]:
         return []
 
 
+def sfdr_fallback_urls(day: datetime.date) -> list[str]:
+    """按日期规律拼当天的节点文件地址：uploads/{年}/{月}/{年月日}.txt。
+
+    该站（TG-NAV/clashnode 每日汇总）文件按日发布、无列表页可抓，
+    只能按规律拼。月份目录实测为不补零（2026/9/20260913.txt），
+    个位月同时给出补零变体兜底；不存在的文件抓取时自然无产出。
+    只要 .txt（URI 列表），不取同名 .yaml（同一批节点的 Clash 格式，
+    并入只会重复去重）。"""
+    urls = [f"https://sfdr.zaixianyouxi.dpdns.org/uploads/"
+            f"{day:%Y}/{day.month}/{day:%Y%m%d}.txt"]
+    padded = (f"https://sfdr.zaixianyouxi.dpdns.org/uploads/"
+              f"{day:%Y}/{day:%m}/{day:%Y%m%d}.txt")
+    if padded not in urls:
+        urls.append(padded)
+    return urls
+
+
+def resolve_sfdr_sources(now: datetime.datetime) -> list[str]:
+    """解析 sfdr 每日节点文件链接（普通源，2026-12-01 用户批准）。
+
+    返回今天与昨天的候选地址（当天文件可能尚未发布，昨天的仍在）；
+    纯日期拼接、不做网络探测，整体失败返回空列表，不影响主流程。"""
+    try:
+        urls = []
+        for delta in (0, 1):
+            day = (now - datetime.timedelta(days=delta)).date()
+            for url in sfdr_fallback_urls(day):
+                if url not in urls and is_allowed_source_url(url):
+                    urls.append(url)
+        return urls
+    except Exception:
+        return []
+
+
 # 小汐搬运（Telegram @byxiaoxi，2026-11-22 用户批准，普通源）：节点
 # 不在订阅文件里，而是嵌在它博客的每日帖子 HTML 中。解析路径：频道
 # 公开页找最新帖子地址 → 抓帖子正文 → 剥标签后提取节点 URI。
@@ -1926,6 +1964,14 @@ def main():
         sources.extend(fcn_urls)
         print(f"FreeClashNode 每日源: 解析到 {len(fcn_urls)} 个文件")
 
+    # 1d. sfdr 每日源（普通源，2026-12-01 用户批准）：链接带日期
+    # 每日更换，按日期规律拼今天与昨天的 .txt 文件地址并入源列表。
+    sfdr_urls = [url for url in resolve_sfdr_sources(run_now)
+                 if url not in configured_urls]
+    if sfdr_urls:
+        sources.extend(sfdr_urls)
+        print(f"sfdr 每日源: 解析到 {len(sfdr_urls)} 个文件")
+
     # 2. 拉取所有节点（带重试）；优先源单独收集，不受总量截断影响。
     priority_urls = load_priority_sources()
     raw_nodes: list[str] = []
@@ -1958,6 +2004,7 @@ def main():
     # 3. 初步过滤 + 按端点、凭据和传输参数去重；优先候选不受上限约束。
     stats = {"ok": 0, "slow": 0, "timeout": 0, "invalid": 0, "private": 0, "duplicate": 0, "udp_unverified": 0}
     stats["freeclashnode_sources"] = len(fcn_urls)
+    stats["sfdr_sources"] = len(sfdr_urls)
     stats["byxiaoxi_nodes"] = len(byx_uris)
     priority_candidates, other_candidates = collect_candidates(priority_raw_nodes, raw_nodes, stats)
     priority_keys = {history_key(line) for line in priority_candidates}
