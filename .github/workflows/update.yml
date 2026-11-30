@@ -116,6 +116,13 @@ jobs:
           if git -C "$pages_dir" -c http.extraheader="$auth_header" ls-remote --exit-code --heads origin gh-pages >/dev/null; then
             git -C "$pages_dir" -c http.extraheader="$auth_header" fetch origin gh-pages
             git -C "$pages_dir" checkout -B gh-pages FETCH_HEAD
+          else
+            lookup_status=$?
+            if [ "$lookup_status" -ne 2 ]; then
+              echo "Unable to inspect gh-pages branch (git ls-remote exit $lookup_status)" >&2
+              exit "$lookup_status"
+            fi
+            echo 'No gh-pages branch exists yet; creating the first publication'
           fi
           cp generated-artifacts/shadowrocket.txt "$pages_dir/shadowrocket.txt"
           if [ -f generated-artifacts/clash.yaml ]; then
