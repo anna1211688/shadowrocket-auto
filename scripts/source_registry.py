@@ -55,6 +55,6 @@ if __name__ == "__main__":
         sys.exit(2)
     problems = validate_registry(registry)
     if problems:
-        print("\\n".join(problems), file=sys.stderr)
+        print("\n".join(problems), file=sys.stderr)
         sys.exit(1)
     print("Source registry validation passed.")
