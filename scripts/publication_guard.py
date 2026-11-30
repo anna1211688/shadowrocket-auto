@@ -7,7 +7,7 @@ MAX_REPORT_BYTES = 5 * 1024 * 1024
 MAX_SUBSCRIPTION_BYTES = 2 * 1024 * 1024
 SENSITIVE_PATTERNS = {
     "proxy_uri": re.compile(
-        r"(?:ss|ssr|vmess|vless|trojan|hysteria2|hy2|tuic|anytls|socks5)://[^\\s\\\"']+",
+        r"(?:ss|ssr|vmess|vless|trojan|hysteria2|hy2|tuic|anytls|socks5)://[^\s\"']+",
         re.IGNORECASE,
     ),
     "github_token": re.compile(r"(?:ghp|gho|ghu|ghs|ghr)_[A-Za-z0-9]{20,}"),
@@ -15,7 +15,7 @@ SENSITIVE_PATTERNS = {
     "openai_key": re.compile(r"(?<![A-Za-z0-9])sk-[A-Za-z0-9]{20,}"),
     "aws_key": re.compile(r"AKIA[0-9A-Z]{16}"),
     "private_key": re.compile(r"BEGIN [A-Z ]*PRIVATE KEY"),
-    "url_userinfo": re.compile(r"https?://[^/\\s:@]+:[^/@\\s]+@", re.IGNORECASE),
+    "url_userinfo": re.compile(r"https?://[^/\s:@]+:[^/@\s]+@", re.IGNORECASE),
 }
 
 
@@ -77,6 +77,6 @@ if __name__ == "__main__":
     target = Path(sys.argv[1]) if len(sys.argv) > 1 else Path("docs")
     failures = validate_public_artifacts(target)
     if failures:
-        print("\\n".join(failures), file=sys.stderr)
+        print("\n".join(failures), file=sys.stderr)
         sys.exit(1)
     print("Public artifact guard passed.")
