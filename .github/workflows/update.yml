@@ -97,6 +97,8 @@ jobs:
         with:
           name: generated-docs
           path: docs
+      - name: Validate public artifacts before granting publication access
+        run: python scripts/publication_guard.py docs
       - name: Publish public subscriptions to gh-pages
         if: success() && hashFiles('docs/shadowrocket.txt') != ''
         env:
