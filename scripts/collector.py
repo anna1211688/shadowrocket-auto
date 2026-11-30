@@ -1048,12 +1048,80 @@ DISCOVERED_MAX_FETCH = 40
 DISCOVERED_MAX_EMPTY = 3
 
 
+# discovery.json 的已知结构：顶层开关 + 五个渠道段。校验只认结构与
+# 类型，不认具体取值（查询词、频道名都是运营内容，随便改）。
+_DISCOVERY_SECTIONS = ("github", "google", "telegram", "x", "youtube")
+_DISCOVERY_LIST_FIELDS = ("code_queries", "repo_queries", "queries",
+                          "channels", "users")
+
+
+def validate_discovery_config(config) -> dict:
+    """校验 discovery 配置结构，合法返回原 dict，非法抛 ValueError。
+
+    以前加载失败一律静默返回 {}：配置写错一个字段，整个源发现功能
+    会无声无息关掉、还没人知道。改为：文件缺失仍可静默（发现是可选
+    功能），但文件存在而内容坏了必须响亮报错——让 CI 的配置守卫
+    测试和出问题那一轮的日志都能直接指出错在哪个字段。"""
+    if not isinstance(config, dict):
+        raise ValueError("discovery.json 顶层必须是对象")
+    if "enable" in config and not isinstance(config["enable"], bool):
+        raise ValueError("discovery.json: enable 必须是布尔值")
+    for section in _DISCOVERY_SECTIONS:
+        if section not in config:
+            continue
+        body = config[section]
+        if not isinstance(body, dict):
+            raise ValueError(f"discovery.json: {section} 必须是对象")
+        if "enable" in body and not isinstance(body["enable"], bool):
+            raise ValueError(f"discovery.json: {section}.enable 必须是布尔值")
+        for field in _DISCOVERY_LIST_FIELDS:
+            if field not in body:
+                continue
+            value = body[field]
+            if (not isinstance(value, list)
+                    or not all(isinstance(item, str) for item in value)):
+                raise ValueError(
+                    f"discovery.json: {section}.{field} 必须是字符串数组")
+        if section == "youtube" and "max_videos_per_query" in body:
+            limit = body["max_videos_per_query"]
+            if (not isinstance(limit, int) or isinstance(limit, bool)
+                    or limit <= 0):
+                raise ValueError(
+                    "discovery.json: youtube.max_videos_per_query 必须是正整数")
+    return config
+
+
 def load_discovery_config() -> dict:
     try:
-        config = json.loads(DISCOVERY_CONFIG.read_text(encoding="utf-8"))
-    except (OSError, ValueError):
+        raw = DISCOVERY_CONFIG.read_text(encoding="utf-8")
+    except FileNotFoundError:
         return {}
-    return config if isinstance(config, dict) else {}
+    try:
+        config = json.loads(raw)
+    except ValueError as exc:
+        raise ValueError(f"discovery.json 不是合法 JSON: {exc}") from exc
+    return validate_discovery_config(config)
+
+
+# 公开产物敏感内容守卫：质量报告只应含哈希与聚合数据，绝不能混进
+# 完整节点 URI 或密钥形状。扫描器供测试守卫使用（报告里检出即让
+# CI 变红）；模式都带足够长的尾巴，避免误伤普通词与十六进制哈希。
+_SENSITIVE_PATTERNS = {
+    "proxy_uri": re.compile(
+        r"(?:ss|ssr|vmess|vless|trojan|hysteria2|hy2|tuic|anytls|socks5)"
+        r"://[^\s\"']+"),
+    "github_token": re.compile(r"(?:ghp|gho|ghu|ghs|ghr)_[A-Za-z0-9]{20,}"),
+    "github_pat": re.compile(r"github_pat_[A-Za-z0-9_]{20,}"),
+    "openai_key": re.compile(r"(?<![A-Za-z0-9])sk-[A-Za-z0-9]{20,}"),
+    "aws_key": re.compile(r"AKIA[0-9A-Z]{16}"),
+    "private_key": re.compile(r"BEGIN [A-Z ]*PRIVATE KEY"),
+}
+
+
+def find_sensitive_content(text: str) -> list[str]:
+    """返回文本命中的敏感模式名（去重保序）；干净文本返回空列表。"""
+    return [name for name, pattern in _SENSITIVE_PATTERNS.items()
+            if pattern.search(text)]
 
 
 def load_discovered_sources() -> dict:

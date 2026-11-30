@@ -869,6 +869,92 @@ class SfdrSourceTests(unittest.TestCase):
             collector.is_allowed_source_url(u) for u in urls))
 
 
+class DiscoveryConfigValidationTests(unittest.TestCase):
+    """discovery.json 配置校验：坏配置必须响亮报错，不再静默关掉发现。"""
+
+    def _load_from(self, tmp_path_text):
+        import pathlib
+        import tempfile
+        import unittest.mock
+        tmp = tempfile.NamedTemporaryFile(
+            "w", suffix=".json", delete=False, encoding="utf-8")
+        try:
+            if tmp_path_text is not None:
+                tmp.write(tmp_path_text)
+            tmp.close()
+            if tmp_path_text is None:
+                pathlib.Path(tmp.name).unlink()
+            with unittest.mock.patch.object(
+                    collector, "DISCOVERY_CONFIG", pathlib.Path(tmp.name)):
+                return collector.load_discovery_config()
+        finally:
+            pathlib.Path(tmp.name).unlink(missing_ok=True)
+
+    def test_missing_file_is_quietly_empty(self):
+        self.assertEqual(self._load_from(None), {})
+
+    def test_real_config_file_passes(self):
+        import json as _json
+        import pathlib
+        real = pathlib.Path(collector.DISCOVERY_CONFIG)
+        config = _json.loads(real.read_text(encoding="utf-8"))
+        self.assertIs(collector.validate_discovery_config(config), config)
+
+    def test_invalid_json_raises(self):
+        with self.assertRaises(ValueError):
+            self._load_from("{not json")
+
+    def test_top_level_must_be_object(self):
+        with self.assertRaises(ValueError):
+            self._load_from('["github"]')
+
+    def test_section_type_and_list_field_checked(self):
+        with self.assertRaises(ValueError):
+            self._load_from('{"github": "oops"}')
+        with self.assertRaises(ValueError):
+            self._load_from('{"telegram": {"channels": "v2rayfree"}}')
+        with self.assertRaises(ValueError):
+            self._load_from('{"telegram": {"channels": [123]}}')
+
+    def test_enable_and_youtube_limit_checked(self):
+        with self.assertRaises(ValueError):
+            self._load_from('{"enable": "yes"}')
+        with self.assertRaises(ValueError):
+            self._load_from('{"youtube": {"max_videos_per_query": 0}}')
+        with self.assertRaises(ValueError):
+            self._load_from('{"youtube": {"max_videos_per_query": true}}')
+        ok = self._load_from(
+            '{"enable": false, "youtube": {"enable": true,'
+            ' "max_videos_per_query": 3, "queries": ["x"]}}')
+        self.assertFalse(ok["enable"])
+
+
+class SensitiveContentGuardTests(unittest.TestCase):
+    """公开产物守卫：质量报告里出现完整 URI / 密钥形状即判失败。"""
+
+    def test_committed_quality_report_is_clean(self):
+        import pathlib
+        report = pathlib.Path(__file__).resolve().parent.parent / "docs" / "quality_report.json"
+        hits = collector.find_sensitive_content(
+            report.read_text(encoding="utf-8"))
+        self.assertEqual(hits, [])
+
+    def test_detects_proxy_uri_and_tokens(self):
+        self.assertIn("proxy_uri", collector.find_sensitive_content(
+            "leak ss://YWVzLTI1Ni1nY206cHc@1.2.3.4:8388#x"))
+        self.assertIn("proxy_uri", collector.find_sensitive_content(
+            "vless://uuid@host:443?security=reality"))
+        self.assertIn("github_token", collector.find_sensitive_content(
+            "ghp_" + "A" * 36))
+        self.assertIn("private_key", collector.find_sensitive_content(
+            "-----BEGIN RSA PRIVATE KEY-----"))
+
+    def test_no_false_positive_on_hashes_and_words(self):
+        clean = ('{"node": "9f86d081884c7d659a2feaa0c55ad015",'
+                 ' "note": "task-based ranking, risk-free"}')
+        self.assertEqual(collector.find_sensitive_content(clean), [])
+
+
 class ClashYamlTests(unittest.TestCase):
     """Clash YAML 订阅转换：协议映射、跳过规则与真实文件形态。"""
 
