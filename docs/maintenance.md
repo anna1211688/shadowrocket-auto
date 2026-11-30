@@ -21,3 +21,8 @@ Do not place secrets, private URLs, access tokens, or personal information in ge
 ## Public service risk notice
 
 Connectivity and speed measurements are not security, privacy, or legitimacy assessments. Publicly distributed connection data may include third-party credentials and may change without notice. Do not use unknown endpoints for accounts, confidential information, payments, or other sensitive activity. Verify applicable laws, source terms, and the rights to redistribute any data before publishing it. Treat any credentials accidentally exposed in repository history, logs, or artifacts as compromised.
+
+
+## Expanded maintenance controls
+
+See `docs/comprehensive-maintenance-controls.md` for the broader CI, publication, incident-response, release cadence, and owner-verification checklist. These are recommendations, not proof that repository settings are enabled.
