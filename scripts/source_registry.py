@@ -42,3 +42,19 @@ def validate_registry(data, today=None):
         if source.get("redistribution") != "allowed":
             errors.append(f"{prefix}: redistribution permission must be allowed before public use")
     return errors
+
+if __name__ == "__main__":
+    import json
+    import sys
+    from pathlib import Path
+    registry_path = Path(__file__).resolve().parent.parent / "config" / "source_registry.json"
+    try:
+        registry = json.loads(registry_path.read_text(encoding="utf-8"))
+    except (OSError, json.JSONDecodeError) as exc:
+        print(f"Registry read failed: {exc}", file=sys.stderr)
+        sys.exit(2)
+    problems = validate_registry(registry)
+    if problems:
+        print("\\n".join(problems), file=sys.stderr)
+        sys.exit(1)
+    print("Source registry validation passed.")
