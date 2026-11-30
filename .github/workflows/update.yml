@@ -113,10 +113,9 @@ jobs:
           git -C "$pages_dir" config user.email '41898282+github-actions[bot]@users.noreply.github.com'
           git -C "$pages_dir" remote add origin "https://github.com/${GITHUB_REPOSITORY}.git"
           auth_header="AUTHORIZATION: basic $(printf 'x-access-token:%s' "$GH_TOKEN" | base64 -w0)"
-          if git -C "$pages_dir" -c http.extraheader="$auth_header" fetch origin gh-pages; then
+          if git -C "$pages_dir" -c http.extraheader="$auth_header" ls-remote --exit-code --heads origin gh-pages >/dev/null; then
+            git -C "$pages_dir" -c http.extraheader="$auth_header" fetch origin gh-pages
             git -C "$pages_dir" checkout -B gh-pages FETCH_HEAD
-          else
-            git -C "$pages_dir" checkout --orphan gh-pages
           fi
           cp generated-artifacts/shadowrocket.txt "$pages_dir/shadowrocket.txt"
           if [ -f generated-artifacts/clash.yaml ]; then
@@ -125,7 +124,12 @@ jobs:
             rm -f "$pages_dir/clash.yaml"
           fi
           touch "$pages_dir/.nojekyll"
-          git -C "$pages_dir" add -- shadowrocket.txt clash.yaml .nojekyll
+          git -C "$pages_dir" add -- shadowrocket.txt .nojekyll
+          if [ -f "$pages_dir/clash.yaml" ]; then
+            git -C "$pages_dir" add -- clash.yaml
+          else
+            git -C "$pages_dir" rm -f --ignore-unmatch clash.yaml
+          fi
           if git -C "$pages_dir" diff --cached --quiet; then
             echo 'Published subscription files are unchanged'
           else
