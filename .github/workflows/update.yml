@@ -21,6 +21,12 @@ concurrency:
   group: update-subscription
   cancel-in-progress: false
 
+# sing-box 固定版本与 SHA-256 的单一事实来源：缓存 key 与安装步骤都
+# 引用这里，升级时只改这一处，避免版本/哈希两处手写不一致。
+env:
+  SING_BOX_VERSION: '1.14.4'
+  SING_BOX_SHA256: '699a1b510aa4396b2176d32d1181920399ebf1e267835da6f3b598d0f7c24968'
+
 jobs:
   collect:
     runs-on: ubuntu-latest
@@ -43,11 +49,8 @@ jobs:
         uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: ${{ runner.temp }}/bin/sing-box
-          key: sing-box-1.14.4-linux-amd64-699a1b510aa4396b2176d32d1181920399ebf1e267835da6f3b598d0f7c24968
+          key: sing-box-${{ env.SING_BOX_VERSION }}-linux-amd64-${{ env.SING_BOX_SHA256 }}
       - name: Install pinned sing-box for real proxy speed tests
-        env:
-          SING_BOX_VERSION: '1.14.4'
-          SING_BOX_SHA256: '699a1b510aa4396b2176d32d1181920399ebf1e267835da6f3b598d0f7c24968'
         run: |
           if [ -x "$RUNNER_TEMP/bin/sing-box" ]; then
             echo "sing-box restored from cache"
