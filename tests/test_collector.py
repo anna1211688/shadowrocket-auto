@@ -1023,6 +1023,19 @@ class DoubaoHardeningTests(unittest.TestCase):
                 collector._fetch_url_bytes(
                     "https://example.org/sub", _time.monotonic() + 30)
 
+    def test_classify_test_exception(self):
+        self.assertEqual(
+            collector._classify_test_exception(TimeoutError("t")), "timeout")
+        self.assertEqual(
+            collector._classify_test_exception(OSError("conn reset")),
+            "timeout")
+        self.assertEqual(
+            collector._classify_test_exception(ValueError("bad")),
+            "internal_error")
+        self.assertEqual(
+            collector._classify_test_exception(RuntimeError("bug")),
+            "internal_error")
+
     def test_node_unresolved_vs_private(self):
         import unittest.mock
         domain_line = "ss://YWVzLTI1Ni1nY206cHc@dead.example:8388#x"

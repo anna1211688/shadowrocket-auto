@@ -1645,6 +1645,15 @@ def _empty_resolution_status(host: str) -> str:
     return "private" if found else "unresolved"
 
 
+def _classify_test_exception(exc: BaseException) -> str:
+    """节点测试 future 抛出异常时的统计归类：网络类（超时/连接错误）
+    记 timeout；其余异常多半是代码 bug，单独记 internal_error，
+    避免把程序问题误读成节点不可达、排查时被带偏。"""
+    if isinstance(exc, (TimeoutError, OSError)):
+        return "timeout"
+    return "internal_error"
+
+
 def test_node(line: str):
     """TCP 节点多次采样；UDP 代理协议不冒充 TCP 可用节点。"""
     import statistics
@@ -2116,7 +2125,7 @@ def main():
         )
 
     # 3. 初步过滤 + 按端点、凭据和传输参数去重；优先候选不受上限约束。
-    stats = {"ok": 0, "slow": 0, "timeout": 0, "invalid": 0, "private": 0, "unresolved": 0, "duplicate": 0, "udp_unverified": 0}
+    stats = {"ok": 0, "slow": 0, "timeout": 0, "invalid": 0, "private": 0, "unresolved": 0, "duplicate": 0, "udp_unverified": 0, "internal_error": 0}
     stats["freeclashnode_sources"] = len(fcn_urls)
     stats["sfdr_sources"] = len(sfdr_urls)
     stats["byxiaoxi_nodes"] = len(byx_uris)
@@ -2145,8 +2154,9 @@ def main():
             for future in as_completed(futures):
                 try:
                     status, line, latency, protocol, jitter = future.result()
-                except Exception:
-                    stats["timeout"] += 1
+                except Exception as exc:
+                    bucket = _classify_test_exception(exc)
+                    stats[bucket] = stats.get(bucket, 0) + 1
                     continue
                 stats[status] = stats.get(status, 0) + 1
                 if status == "ok":
@@ -2169,6 +2179,7 @@ def main():
     print(f"  ⏰ 超时/不可达    : {stats['timeout']}  (>{TIMEOUT}s 或连接失败)")
     print(f"  🔒 私有IP过滤     : {stats['private']}")
     print(f"  🌐 域名无解析     : {stats['unresolved']}")
+    print(f"  ⚠️ 内部错误       : {stats['internal_error']}")
     print(f"  ↪ UDP待协议验证   : {stats['udp_unverified']}")
     print(f"  ❌ 解析失败       : {stats['invalid']}")
     print("-" * 46)
