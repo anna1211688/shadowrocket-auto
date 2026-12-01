@@ -40,6 +40,15 @@ jobs:
           PY
           )
           echo "freshness: $stale"
+          pubstate=$(python3 -c 'import json, pathlib; print(json.loads(pathlib.Path("docs/quality_report.json").read_text(encoding="utf-8")).get("subscription_status", ""))')
+          if [ "$pubstate" = "preserved_previous" ]; then
+            existing2=$(gh issue list --state open --json title --jq '[.[] | select(.title | startswith("⚠️ 订阅未产出"))] | length')
+            if [ "$existing2" = "0" ]; then
+              gh issue create --title "⚠️ 订阅未产出：上一轮未发布新订阅" --body "看门狗检测到最新质量报告的 subscription_status 为 preserved_previous：流水线在跑，但上一轮没有产出可发布的新订阅（节点不足或测速全灭）。旧订阅仍在正常提供服务，请检查采集与测速环节。"
+            fi
+            echo 'Latest round preserved the previous subscription.' >&2
+            exit 1
+          fi
           if [ "$stale" = "stale" ]; then
             existing=$(gh issue list --state open --json title --jq '[.[] | select(.title | startswith("⚠️ 订阅停更"))] | length')
             if [ "$existing" = "0" ]; then
