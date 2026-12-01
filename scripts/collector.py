@@ -108,6 +108,7 @@ MAX_LATENCY = 2.5             # 最大可接受 TCP 建连延迟（秒）
 TCP_SAMPLES = 3
 MIN_SUCCESSFUL_SAMPLES = 2
 MAX_NODES = 150               # 最终保留节点数
+MIN_PUBLISH_NODES = 8         # 发布下限：入选低于此数视为上游大面积异常，保留上一版
 MAX_WORKERS = 30
 NODE_DEADLINE = 5.0
 DNS_TIMEOUT = 2.0
@@ -947,6 +948,19 @@ def _history_age_hours(entry: dict, now: datetime.datetime) -> float:
     return max(0.0, (now - first).total_seconds() / 3600.0)
 
 
+def _history_streak(entry: dict | None) -> int:
+    """节点连续通过测速的轮次（旧历史条目没有该字段时为 0）。"""
+    if not entry:
+        return 0
+    return entry.get("s", 0)
+
+
+def _below_publish_floor(count: int) -> bool:
+    """入选节点低于发布下限：多半是上游大面积异常而非正常波动，
+    宁可保留上一版健康订阅，也不拿残缺订阅覆盖它。"""
+    return count < MIN_PUBLISH_NODES
+
+
 def is_veteran(entry: dict | None, now: datetime.datetime) -> bool:
     if not entry:
         return False
@@ -1180,7 +1194,8 @@ def update_discovered_sources(stored: dict, fetch_results: dict, rediscovered: s
 
 
 def update_node_history(history: dict, alive_lines, passed_lines, now: datetime.datetime) -> dict:
-    """累积本轮结果并修剪：条目 {f:首见, l:最近见, a:测活轮次, p:测通轮次}。"""
+    """累积本轮结果并修剪：条目 {f:首见, l:最近见, a:测活轮次,
+    p:测通轮次, lp:最近测通时间, s:连续测通轮次}。"""
     stamp = now.isoformat()
     updated = {key: dict(entry) for key, entry in history.items() if isinstance(entry, dict)}
     for line in set(alive_lines):
@@ -1194,6 +1209,23 @@ def update_node_history(history: dict, alive_lines, passed_lines, now: datetime.
         entry = updated.setdefault(
             history_key(line), {"f": stamp, "l": stamp, "a": 0, "p": 0}
         )
+        # 连续通过轮次（streak）：按上次「通过测速」的时间 lp 计算，
+        # 与上一轮间隔在 2.5 小时内（每小时一轮 + 余量）视为连续，
+        # 断档重新计数。累计轮次会把「一周内偶尔活过几次」也算成
+        # 稳定，连续 streak 才是连接持久性的真信号，订阅排序同档
+        # 内按它排在累计量之前。
+        try:
+            prev = datetime.datetime.fromisoformat(entry["lp"])
+            if prev.tzinfo is None:
+                prev = prev.replace(tzinfo=datetime.timezone.utc)
+            gap_hours = (now - prev).total_seconds() / 3600.0
+        except (KeyError, TypeError, ValueError):
+            gap_hours = None
+        if gap_hours is not None and 0 <= gap_hours <= 2.5:
+            entry["s"] = entry.get("s", 0) + 1
+        else:
+            entry["s"] = 1
+        entry["lp"] = stamp
         entry["l"] = stamp
         entry["p"] = entry.get("p", 0) + 1
     cutoff = now - datetime.timedelta(days=HISTORY_PRUNE_DAYS)
@@ -2291,6 +2323,7 @@ def main():
                                                   0 if is_field_verified(item[0], field_networks) else 1,
                                                   cn_tier(item[0]),
                                                   0 if is_veteran(history.get(history_key(item[0])), run_now) else 1,
+                                                  -_history_streak(history.get(history_key(item[0]))),
                                                   egress_rank(item[1]),
                                                   -item[1]["download_mbps"]))
     ranked_nodes, dropped_dupes = dedupe_by_endpoint(successful_speed_nodes)
@@ -2314,6 +2347,16 @@ def main():
               f"未认证 SS 超探索位滤除 {shaping_stats['ss_exploration_dropped']} 个，保留 {len(ranked_nodes)} 个")
     selected = [uri for uri, _ in ranked_nodes[:MAX_NODES]]
     stats["field_verified"] = sum(1 for uri in selected if is_field_verified(uri, field_networks))
+    if _below_publish_floor(len(selected)):
+        # 发布下限门槛：零产出之外还要防「只剩个位数」的退化轮次——
+        # 往常每轮 24 个上下，骤降到个位数基本是上游大面积异常，
+        # 拿残缺订阅覆盖健康版只会让所有用户一起掉线。
+        stats["degraded_below_floor"] = len(selected)
+        write_quality_report(len(raw_nodes), unique_candidate_count, stats, alive, "preserved_previous", speed_results,
+                             history=history, discovered=discovered_state, discovery_stats=discovery_stats, egress_summary=egress_summary)
+        print(f"本轮仅 {len(selected)} 个节点通过全部筛选，低于发布下限 {MIN_PUBLISH_NODES}，保留上一版订阅。")
+        _print_source_failure_counts()
+        return
     print("订阅排序（前置 / 档位 / Mbps）:")
     for rank, (uri, result) in enumerate(ranked_nodes[:10], 1):
         protocol, host, port = get_endpoint(uri)

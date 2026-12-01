@@ -23,7 +23,7 @@ SOURCE_URL = "https://raw.githubusercontent.com/example/repo/main/sub.txt"
 
 
 class MainFlowTests(unittest.TestCase):
-    def _run_main(self, rank_result):
+    def _run_main(self, rank_result, floor=1):
         tmp = tempfile.TemporaryDirectory()
         root = Path(tmp.name)
         sources = root / "sources.txt"
@@ -43,6 +43,7 @@ class MainFlowTests(unittest.TestCase):
             unittest.mock.patch.object(collector, "OUTPUT", output), \
             unittest.mock.patch.object(collector, "CLASH_OUTPUT", clash_output), \
             unittest.mock.patch.object(collector, "QUALITY_REPORT", report), \
+            unittest.mock.patch.object(collector, "MIN_PUBLISH_NODES", floor), \
             unittest.mock.patch.object(collector, "fetch_source", return_value=[NODE_LINE]), \
             unittest.mock.patch.object(
                 collector, "test_node",
@@ -77,6 +78,18 @@ class MainFlowTests(unittest.TestCase):
         self.assertEqual(len(clash["proxies"]), 1)
         self.assertEqual(clash["proxies"][0]["type"], "ss")
         self.assertIn("日本", clash["proxies"][0]["name"])
+
+    def test_main_preserves_previous_below_publish_floor(self):
+        # 只剩 1 个节点但发布下限是 8：退化轮次，不覆盖订阅。
+        result = {"download_mbps": 12.3, "egress_ip": "203.0.113.9"}
+        tmp, output, report = self._run_main(
+            ([(NODE_LINE, dict(result))], [(NODE_LINE, dict(result))]),
+            floor=8)
+        self.addCleanup(tmp.cleanup)
+        self.assertFalse(output.exists())
+        data = json.loads(report.read_text(encoding="utf-8"))
+        self.assertEqual(data["subscription_status"], "preserved_previous")
+        self.assertEqual(data["rejected"]["degraded_below_floor"], 1)
 
     def test_main_preserves_previous_when_speed_test_fails(self):
         tmp, output, report = self._run_main(([], [(NODE_LINE, {"status": "proxy_connect_failed"})]))

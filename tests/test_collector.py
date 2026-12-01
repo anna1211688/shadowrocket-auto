@@ -1023,6 +1023,36 @@ class DoubaoHardeningTests(unittest.TestCase):
                 collector._fetch_url_bytes(
                     "https://example.org/sub", _time.monotonic() + 30)
 
+    def test_history_streak_counts_consecutive_passes(self):
+        import datetime as _dt
+        line = "ss://YWVzLTI1Ni1nY206cHc@203.0.113.7:8388#x"
+        t0 = _dt.datetime(2026, 12, 1, 0, 0, tzinfo=_dt.timezone.utc)
+        h = collector.update_node_history({}, [], [line], t0)
+        key = collector.history_key(line)
+        self.assertEqual(h[key]["s"], 1)
+        h = collector.update_node_history(
+            h, [], [line], t0 + _dt.timedelta(hours=1))
+        self.assertEqual(h[key]["s"], 2)
+        # 断档（距上次测通 5 小时）→ 重新计数
+        h = collector.update_node_history(
+            h, [], [line], t0 + _dt.timedelta(hours=6))
+        self.assertEqual(h[key]["s"], 1)
+        # 只测活不测通不涨 streak
+        h = collector.update_node_history(
+            h, [line], [], t0 + _dt.timedelta(hours=7))
+        self.assertEqual(h[key]["s"], 1)
+        self.assertEqual(collector._history_streak(h[key]), 1)
+        self.assertEqual(collector._history_streak(None), 0)
+        self.assertEqual(collector._history_streak({}), 0)
+
+    def test_publish_floor(self):
+        self.assertTrue(collector._below_publish_floor(0))
+        self.assertTrue(collector._below_publish_floor(
+            collector.MIN_PUBLISH_NODES - 1))
+        self.assertFalse(collector._below_publish_floor(
+            collector.MIN_PUBLISH_NODES))
+        self.assertFalse(collector._below_publish_floor(24))
+
     def test_classify_test_exception(self):
         self.assertEqual(
             collector._classify_test_exception(TimeoutError("t")), "timeout")
