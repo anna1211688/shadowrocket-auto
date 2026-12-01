@@ -85,7 +85,6 @@ jobs:
     # 只有 main 分支能发布：其他分支手动触发只跑采集与检查，不发布。
     if: github.ref == 'refs/heads/main'
     needs: collect
-  
     runs-on: ubuntu-latest
     timeout-minutes: 10
     permissions:
