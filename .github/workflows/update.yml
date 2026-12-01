@@ -21,11 +21,11 @@ concurrency:
   group: update-subscription
   cancel-in-progress: false
 
-  # sing-box 固定版本与 SHA-256 的单一事实来源：缓存 key 与安装步骤都
-  # 引用这里，升级时只改这一处，避免版本/哈希两处手写不一致。
-  env:
-    SING_BOX_VERSION: '1.14.4'
-      SING_BOX_SHA256: '699a1b510aa4396b2176d32d1181920399ebf1e267835da6f3b598d0f7c24968'
+# sing-box 固定版本与 SHA-256 的单一事实来源：缓存 key 与安装步骤都
+# 引用这里，升级时只改这一处，避免版本/哈希两处手写不一致。
+env:
+  SING_BOX_VERSION: '1.14.4'
+  SING_BOX_SHA256: '699a1b510aa4396b2176d32d1181920399ebf1e267835da6f3b598d0f7c24968'
 
 jobs:
   collect:
