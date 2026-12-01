@@ -954,6 +954,98 @@ class SensitiveContentGuardTests(unittest.TestCase):
                  ' "note": "task-based ranking, risk-free"}')
         self.assertEqual(collector.find_sensitive_content(clean), [])
 
+    def test_detects_socks_hysteria_and_userinfo(self):
+        self.assertIn("proxy_uri", collector.find_sensitive_content(
+            "socks://user:pass@1.2.3.4:1080"))
+        self.assertIn("proxy_uri", collector.find_sensitive_content(
+            "hysteria://host:443?auth=secret"))
+        self.assertIn("url_userinfo", collector.find_sensitive_content(
+            "http://user:pass@example.org:8080/list"))
+
+
+class DoubaoHardeningTests(unittest.TestCase):
+    """豆包审查采纳项（2026-12-01）：抓取兜底、坏头、统计口径。"""
+
+    def test_fetch_source_safely_swallows_unexpected_error(self):
+        import unittest.mock
+        url = "https://raw.githubusercontent.com/example/x/main/sub"
+        key = ("raw.githubusercontent.com", "RuntimeError")
+        before = collector.get_source_failure_counts()
+        with unittest.mock.patch.object(
+                collector, "fetch_source", side_effect=RuntimeError("boom")):
+            self.assertEqual(collector._fetch_source_safely(url), [])
+        after = collector.get_source_failure_counts()
+        self.assertEqual(after.get(key, 0), before.get(key, 0) + 1)
+
+    def test_non_numeric_content_length_is_ignored(self):
+        import time as _time
+        import unittest.mock
+
+        class FakeResp:
+            status_code = 200
+            headers = {"Content-Length": "not-a-number"}
+
+            def __enter__(self):
+                return self
+
+            def __exit__(self, *args):
+                return False
+
+            def iter_content(self, chunk_size=16384):
+                yield b"ss://abc"
+
+        with unittest.mock.patch.object(
+                collector.requests, "get", return_value=FakeResp()):
+            data = collector._fetch_url_bytes(
+                "https://example.org/sub", _time.monotonic() + 30)
+        self.assertEqual(data, b"ss://abc")
+
+    def test_oversized_content_length_still_rejected(self):
+        import time as _time
+        import unittest.mock
+
+        class FakeResp:
+            status_code = 200
+            headers = {"Content-Length": str(collector.MAX_SOURCE_BYTES + 1)}
+
+            def __enter__(self):
+                return self
+
+            def __exit__(self, *args):
+                return False
+
+            def iter_content(self, chunk_size=16384):
+                yield b""
+
+        with unittest.mock.patch.object(
+                collector.requests, "get", return_value=FakeResp()):
+            with self.assertRaises(ValueError):
+                collector._fetch_url_bytes(
+                    "https://example.org/sub", _time.monotonic() + 30)
+
+    def test_node_unresolved_vs_private(self):
+        import unittest.mock
+        domain_line = "ss://YWVzLTI1Ni1nY206cHc@dead.example:8388#x"
+        literal_line = "ss://YWVzLTI1Ni1nY206cHc@192.168.1.1:8388#x"
+        with unittest.mock.patch.object(
+                collector, "resolve_public_addresses", return_value=[]):
+            # IP 字面量非公网 → private（不走 getent）
+            status, *_ = collector.test_node(literal_line)
+            self.assertEqual(status, "private")
+            # 域名 getent 失败 → unresolved
+            failed = unittest.mock.Mock(returncode=2, stdout="")
+            with unittest.mock.patch.object(
+                    collector.subprocess, "run", return_value=failed):
+                status, *_ = collector.test_node(domain_line)
+            self.assertEqual(status, "unresolved")
+            # 域名解析得到地址但全非公网 → private
+            resolved = unittest.mock.Mock(
+                returncode=0, stdout="10.0.0.1 STREAM dead.example\n")
+            with unittest.mock.patch.object(
+                    collector.subprocess, "run", return_value=resolved):
+                status, *_ = collector.test_node(domain_line)
+            self.assertEqual(status, "private")
+
 
 class ClashYamlTests(unittest.TestCase):
     """Clash YAML 订阅转换：协议映射、跳过规则与真实文件形态。"""

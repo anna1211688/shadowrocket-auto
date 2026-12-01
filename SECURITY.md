@@ -14,6 +14,17 @@ Include:
 
 Please allow maintainers reasonable time to investigate and prepare a fix before public disclosure.
 
+## Known residual risks
+
+- **DNS rebinding window (source fetching).** Source hosts are pre-checked
+  to resolve only to public addresses, but the HTTP client re-resolves the
+  hostname when it connects, so a hostile DNS operator could theoretically
+  return a public address for the check and a non-public one for the
+  connection (a time-of-check/time-of-use gap). TLS certificate validation
+  still applies to the connection, and source content is treated as
+  untrusted data throughout the pipeline; the gap is accepted and recorded
+  here rather than only in code comments.
+
 ## Credential exposure
 
 Treat any credential or proxy URI that has appeared in this public repository, its history, workflow logs, artifacts, or public discussions as compromised. Revoke or rotate it at the provider. Removing a file from the current branch does not remove historical copies, forks, caches, or existing clones.

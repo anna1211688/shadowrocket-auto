@@ -1,0 +1,50 @@
+name: Subscription freshness watchdog
+
+# 停更看门狗：每小时更新流水线若静默停摆（定时任务被禁、连续失败等），
+# 订阅端只会看到旧数据、没人知道。这里每 6 小时检查一次质量报告的
+# generated_at，超过 3 小时未更新就开 issue 报警（同名未关闭 issue
+# 存在时不重复开），并让本工作流变红以便在 Actions 列表里可见。
+on:
+  schedule:
+    - cron: '23 */6 * * *'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+  issues: write
+
+concurrency:
+  group: watchdog
+  cancel-in-progress: false
+
+jobs:
+  check:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Check quality report freshness
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          stale=$(python3 - << 'PY' | tail -n 1
+          import datetime, json, pathlib
+          report = json.loads(pathlib.Path("docs/quality_report.json").read_text(encoding="utf-8"))
+          generated = datetime.datetime.fromisoformat(report["generated_at"])
+          age = datetime.datetime.now(datetime.timezone.utc) - generated
+          print("quality report age:", age)
+          print("stale" if age > datetime.timedelta(hours=3) else "fresh")
+          PY
+          )
+          echo "freshness: $stale"
+          if [ "$stale" = "stale" ]; then
+            existing=$(gh issue list --state open --json title --jq '[.[] | select(.title | startswith("⚠️ 订阅停更"))] | length')
+            if [ "$existing" = "0" ]; then
+              gh issue create --title "⚠️ 订阅停更：质量报告超过 3 小时未更新" --body "看门狗检测到 docs/quality_report.json 的 generated_at 距今超过 3 小时，自动更新流水线可能已停摆。请检查 Update Shadowrocket Subscription 工作流的最近运行记录。"
+            fi
+            echo 'Quality report is stale (>3h); alert issue ensured.' >&2
+            exit 1
+          fi
