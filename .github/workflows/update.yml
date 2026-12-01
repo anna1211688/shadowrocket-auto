@@ -54,7 +54,7 @@ jobs:
           else
             archive="$RUNNER_TEMP/sing-box.tar.gz"
             url="https://github.com/SagerNet/sing-box/releases/download/v${SING_BOX_VERSION}/sing-box-${SING_BOX_VERSION}-linux-amd64.tar.gz"
-            curl --fail --location --silent --show-error --retry 2 "$url" -o "$archive"
+            curl --fail --location --silent --show-error --retry 2 --retry-all-errors "$url" -o "$archive"
             echo "${SING_BOX_SHA256}  ${archive}" | sha256sum --check -
             mkdir -p "$RUNNER_TEMP/sing-box-extract" "$RUNNER_TEMP/bin"
             tar -xzf "$archive" -C "$RUNNER_TEMP/sing-box-extract"
@@ -123,7 +123,17 @@ jobs:
           git -C "$pages_dir" commit -m "Publish latest subscriptions"
           git -C "$pages_dir" remote add origin "https://github.com/${GITHUB_REPOSITORY}.git"
           auth_header="AUTHORIZATION: basic $(printf 'x-access-token:%s' "$GH_TOKEN" | base64 -w0)"
-          git -C "$pages_dir" -c http.extraheader="$auth_header" push --force origin HEAD:gh-pages
+          for attempt in 1 2 3; do
+            if git -C "$pages_dir" -c http.extraheader="$auth_header" push --force origin HEAD:gh-pages; then
+              echo "gh-pages push succeeded (attempt $attempt)"
+              break
+            fi
+            if [ "$attempt" = "3" ]; then
+              echo 'gh-pages push failed after 3 attempts' >&2
+              exit 1
+            fi
+            sleep 5
+          done
           echo 'Published subscription files to gh-pages (shadowrocket.txt, clash.yaml if generated)'
 
       - name: Save generated public artifacts only
