@@ -99,8 +99,8 @@ jobs:
         with:
           name: generated-docs
           path: generated-artifacts
-          - name: Validate public artifacts before publishing
-          run: python3 scripts/publication_guard.py generated-artifacts
+      - name: Validate public artifacts before publishing
+        run: python3 scripts/publication_guard.py generated-artifacts
       - name: Publish public subscriptions to gh-pages
         if: success() && hashFiles('generated-artifacts/shadowrocket.txt') != ''
         env:
