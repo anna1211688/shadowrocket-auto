@@ -7,7 +7,7 @@ MAX_REPORT_BYTES = 5 * 1024 * 1024
 MAX_SUBSCRIPTION_BYTES = 2 * 1024 * 1024
 SENSITIVE_PATTERNS = {
     "proxy_uri": re.compile(
-        r"(?:ss|ssr|vmess|vless|trojan|hysteria2|hy2|tuic|anytls|socks5)://[^\s\"']+",
+        r"(?:ss|ssr|vmess|vless|trojan|hysteria|hysteria2|hy2|tuic|anytls|socks(?:5)?)://[^\s\"']+",
         re.IGNORECASE,
     ),
     "github_token": re.compile(r"(?:ghp|gho|ghu|ghs|ghr)_[A-Za-z0-9]{20,}"),

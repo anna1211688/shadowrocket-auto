@@ -1108,8 +1108,10 @@ def load_discovery_config() -> dict:
 # CI 变红）；模式都带足够长的尾巴，避免误伤普通词与十六进制哈希。
 _SENSITIVE_PATTERNS = {
     "proxy_uri": re.compile(
-        r"(?:ss|ssr|vmess|vless|trojan|hysteria2|hy2|tuic|anytls|socks5)"
+        r"(?:ss|ssr|vmess|vless|trojan|hysteria|hysteria2|hy2|tuic|anytls"
+        r"|socks(?:5)?)"
         r"://[^\s\"']+"),
+    "url_userinfo": re.compile(r"https?://[^/\s:@]+:[^/@\s]+@", re.IGNORECASE),
     "github_token": re.compile(r"(?:ghp|gho|ghu|ghs|ghr)_[A-Za-z0-9]{20,}"),
     "github_pat": re.compile(r"github_pat_[A-Za-z0-9_]{20,}"),
     "openai_key": re.compile(r"(?<![A-Za-z0-9])sk-[A-Za-z0-9]{20,}"),
@@ -1617,6 +1619,32 @@ def write_quality_report(raw_count: int, candidate_count: int, stats: dict,
     atomic_write_text(QUALITY_REPORT, json.dumps(report, ensure_ascii=False, indent=2) + "\n")
 
 
+def _empty_resolution_status(host: str) -> str:
+    """解析不到公网地址时区分两种情况：域名根本解析不出来记
+    unresolved（多为域名失效/无记录），解析得到但全是非公网地址记
+    private（真的指向内网）。旧口径一律记 private，排查时会被误导。
+    只在空结果路径上多跑一次 getent，正常路径不受影响。"""
+    try:
+        ipaddress.ip_address(host)
+        return "private"
+    except ValueError:
+        pass
+    dns_name = normalize_dns_name(host)
+    if not dns_name:
+        return "private"
+    try:
+        completed = subprocess.run(
+            ["getent", "ahosts", dns_name],
+            check=False, capture_output=True, text=True, timeout=DNS_TIMEOUT,
+        )
+    except Exception:
+        return "unresolved"
+    if completed.returncode != 0:
+        return "unresolved"
+    found = any(line.split() for line in completed.stdout.splitlines())
+    return "private" if found else "unresolved"
+
+
 def test_node(line: str):
     """TCP 节点多次采样；UDP 代理协议不冒充 TCP 可用节点。"""
     import statistics
@@ -1628,7 +1656,7 @@ def test_node(line: str):
     try:
         addresses = resolve_public_addresses(host)
         if not addresses:
-            return "private", line, None, protocol, None
+            return _empty_resolution_status(host), line, None, protocol, None
         samples = []
         node_deadline = time.perf_counter() + NODE_DEADLINE
         for _ in range(TCP_SAMPLES):
@@ -1739,7 +1767,12 @@ def _fetch_url_bytes(url: str, deadline: float, request_timeout=None) -> bytes:
         if resp.status_code != 200:
             raise ValueError(f"unexpected HTTP status: {resp.status_code}")
         length = resp.headers.get("Content-Length")
-        if length and int(length) > MAX_SOURCE_BYTES:
+        try:
+            declared = int(length) if length else None
+        except ValueError:
+            # 非数字 Content-Length 是坏头不是坏源：忽略它，流式计数兜底。
+            declared = None
+        if declared is not None and declared > MAX_SOURCE_BYTES:
             raise ValueError("source too large")
         chunks, total = [], 0
         for chunk in resp.iter_content(chunk_size=16384):
@@ -1787,6 +1820,18 @@ def fetch_source(url: str) -> list[str]:
     _record_source_failure(url, str(last_error))
     print(f"[源失败] request failed or response limit exceeded ({last_error})")
     return []
+
+
+def _fetch_source_safely(url: str) -> list[str]:
+    """fetch_source 的兜底包装：它内部只捕获预期的异常类型，万一某个
+    源触发漏网异常（解析/第三方库等），不能让主线程在 map 迭代处
+    重新抛出、带崩整轮采集——异常源记一次失败、按空结果继续。"""
+    try:
+        return fetch_source(url)
+    except Exception as exc:  # noqa: BLE001 - 兜底必须吞所有异常类型
+        _record_source_failure(url, type(exc).__name__)
+        print(f"[源失败] unexpected error ({type(exc).__name__})")
+        return []
 
 
 FREECLASHNODE_LISTING = "https://www.freeclashnode.com/free-node/"
@@ -2048,14 +2093,15 @@ def main():
     for offset in range(0, len(sources), MAX_SOURCE_WORKERS):
         batch = sources[offset:offset + MAX_SOURCE_WORKERS]
         with ThreadPoolExecutor(max_workers=MAX_SOURCE_WORKERS) as source_executor:
-            for source_url, nodes in zip(batch, source_executor.map(fetch_source, batch)):
+            for source_url, nodes in zip(batch, source_executor.map(_fetch_source_safely, batch)):
                 fetched_counts[source_url] = len(nodes)
                 if source_url in priority_urls:
                     priority_raw_nodes.extend(nodes)
                 else:
                     raw_nodes.extend(nodes[:max(0, MAX_TOTAL_NODES - len(raw_nodes))])
     if discovered_uris:
-        raw_nodes.extend(discovered_uris)
+        # 与静态源同一道总量闸门，避免发现通道把候选池撑过上限。
+        raw_nodes.extend(discovered_uris[:max(0, MAX_TOTAL_NODES - len(raw_nodes))])
     # 小汐搬运（普通源）：解析器直接给 URI，合并进候选池。
     byx_uris = resolve_byxiaoxi_nodes(run_now)
     if byx_uris:
@@ -2070,7 +2116,7 @@ def main():
         )
 
     # 3. 初步过滤 + 按端点、凭据和传输参数去重；优先候选不受上限约束。
-    stats = {"ok": 0, "slow": 0, "timeout": 0, "invalid": 0, "private": 0, "duplicate": 0, "udp_unverified": 0}
+    stats = {"ok": 0, "slow": 0, "timeout": 0, "invalid": 0, "private": 0, "unresolved": 0, "duplicate": 0, "udp_unverified": 0}
     stats["freeclashnode_sources"] = len(fcn_urls)
     stats["sfdr_sources"] = len(sfdr_urls)
     stats["byxiaoxi_nodes"] = len(byx_uris)
@@ -2122,6 +2168,7 @@ def main():
     print(f"  🐢 延迟过高过滤   : {stats['slow']}  (>{MAX_LATENCY}s)")
     print(f"  ⏰ 超时/不可达    : {stats['timeout']}  (>{TIMEOUT}s 或连接失败)")
     print(f"  🔒 私有IP过滤     : {stats['private']}")
+    print(f"  🌐 域名无解析     : {stats['unresolved']}")
     print(f"  ↪ UDP待协议验证   : {stats['udp_unverified']}")
     print(f"  ❌ 解析失败       : {stats['invalid']}")
     print("-" * 46)

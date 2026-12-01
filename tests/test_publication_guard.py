@@ -30,6 +30,19 @@ class PublicationGuardTests(unittest.TestCase):
             (root / "quality_report.json").write_text(json.dumps(report))
             self.assertTrue(any("proxy_uri" in error for error in validate_public_artifacts(root)))
 
+    def test_rejects_socks_and_hysteria_uris_in_quality_report(self):
+        for payload in ("socks://user:pass@example.org:1080",
+                        "hysteria://example.org:443?auth=x"):
+            with tempfile.TemporaryDirectory() as tmp:
+                root = Path(tmp)
+                self.write_valid(root)
+                report = json.loads((root / "quality_report.json").read_text())
+                report["unexpected"] = payload
+                (root / "quality_report.json").write_text(json.dumps(report))
+                self.assertTrue(any(
+                    "proxy_uri" in error
+                    for error in validate_public_artifacts(root)), payload)
+
     def test_rejects_token_in_quality_report(self):
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)
