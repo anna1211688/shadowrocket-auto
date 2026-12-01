@@ -47,3 +47,7 @@ https://raw.githubusercontent.com/go4sharing/sub/main/clash.yaml
 
 # node_pool 频道分享的 share-daily 节点池（Clash YAML；2026-11-22 用户批准）
 https://raw.githubusercontent.com/share-daily/node/main/clash.yaml
+# ALIILAPRO 节点池（2026-12-01 用户批准试跑；实测 4,926 节点、2,599 个系统未见过）
+https://raw.githubusercontent.com/ALIILAPRO/v2rayNG-Config/main/sub.txt
+# anaer/Sub 节点池（Clash YAML；2026-12-01 用户批准试跑；实测 2,114 节点、1,239 个系统未见过）
+https://raw.githubusercontent.com/anaer/Sub/main/clash.yaml
