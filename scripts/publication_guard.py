@@ -1,0 +1,82 @@
+"""Fail-closed checks for public artifacts; never inspect or alter subscription contents."""
+import json
+import re
+from pathlib import Path
+
+MAX_REPORT_BYTES = 5 * 1024 * 1024
+MAX_SUBSCRIPTION_BYTES = 2 * 1024 * 1024
+SENSITIVE_PATTERNS = {
+    "proxy_uri": re.compile(
+        r"(?:ss|ssr|vmess|vless|trojan|hysteria2|hy2|tuic|anytls|socks5)://[^\s\"']+",
+        re.IGNORECASE,
+    ),
+    "github_token": re.compile(r"(?:ghp|gho|ghu|ghs|ghr)_[A-Za-z0-9]{20,}"),
+    "github_pat": re.compile(r"github_pat_[A-Za-z0-9_]{20,}"),
+    "openai_key": re.compile(r"(?<![A-Za-z0-9])sk-[A-Za-z0-9]{20,}"),
+    "aws_key": re.compile(r"AKIA[0-9A-Z]{16}"),
+    "private_key": re.compile(r"BEGIN [A-Z ]*PRIVATE KEY"),
+    "url_userinfo": re.compile(r"https?://[^/\s:@]+:[^/@\s]+@", re.IGNORECASE),
+}
+
+
+def _read_regular_file(path: Path, max_bytes: int) -> str:
+    if path.is_symlink() or not path.is_file():
+        raise ValueError(f"{path.name}: expected a regular non-symlink file")
+    if path.stat().st_size > max_bytes:
+        raise ValueError(f"{path.name}: exceeds {max_bytes} byte limit")
+    return path.read_text(encoding="utf-8")
+
+
+def validate_public_artifacts(directory: Path) -> list[str]:
+    errors = []
+    directory = Path(directory)
+    if not directory.is_dir():
+        return ["artifact directory is missing"]
+
+    allowed = {"shadowrocket.txt", "clash.yaml", "quality_report.json"}
+    unexpected = sorted(p.name for p in directory.iterdir() if p.name not in allowed)
+    if unexpected:
+        errors.append("unexpected artifact files: " + ", ".join(unexpected))
+
+    for name, limit in (
+        ("shadowrocket.txt", MAX_SUBSCRIPTION_BYTES),
+        ("quality_report.json", MAX_REPORT_BYTES),
+    ):
+        path = directory / name
+        try:
+            text = _read_regular_file(path, limit)
+        except (OSError, UnicodeError, ValueError) as exc:
+            errors.append(str(exc))
+            continue
+        if not text.strip():
+            errors.append(f"{name}: file is empty")
+        if name == "quality_report.json":
+            try:
+                report = json.loads(text)
+                if not isinstance(report, dict):
+                    errors.append("quality_report.json: top level must be an object")
+            except json.JSONDecodeError:
+                errors.append("quality_report.json: invalid JSON")
+            for pattern_name, pattern in SENSITIVE_PATTERNS.items():
+                if pattern.search(text):
+                    errors.append(f"quality_report.json: sensitive pattern detected ({pattern_name})")
+
+    clash = directory / "clash.yaml"
+    if clash.exists() or clash.is_symlink():
+        try:
+            clash_text = _read_regular_file(clash, MAX_SUBSCRIPTION_BYTES)
+            if not clash_text.strip():
+                errors.append("clash.yaml: file is empty")
+        except (OSError, UnicodeError, ValueError) as exc:
+            errors.append(str(exc))
+    return errors
+
+
+if __name__ == "__main__":
+    import sys
+    target = Path(sys.argv[1]) if len(sys.argv) > 1 else Path("docs")
+    failures = validate_public_artifacts(target)
+    if failures:
+        print("\n".join(failures), file=sys.stderr)
+        sys.exit(1)
+    print("Public artifact guard passed.")
