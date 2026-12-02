@@ -1087,6 +1087,35 @@ class DoubaoHardeningTests(unittest.TestCase):
                 loaded = collector._load_source_fallbacks()
         self.assertEqual(loaded, {primary: [good]})
 
+    def test_ip_api_endpoints_use_http(self):
+        # ip-api 免费档对 HTTPS 一律返回 status=fail（2026-12-02 实测），
+        # 端点必须是 HTTP，否则出口分类与地区兜底会静默失效。
+        self.assertTrue(collector.EGRESS_BATCH_API.startswith("http://"))
+        self.assertTrue(collector.GEOIP_ENDPOINT.startswith("http://"))
+
+    def test_classify_egress_ips_parses_batch(self):
+        payload = json.dumps([
+            {"status": "success", "countryCode": "JP", "proxy": False,
+             "hosting": False, "mobile": False, "query": "8.8.8.8"},
+            {"status": "success", "countryCode": "US", "proxy": False,
+             "hosting": True, "mobile": False, "query": "1.1.1.1"},
+        ]).encode()
+
+        class FakeResp:
+            status_code = 200
+            headers = {}
+            def __enter__(self): return self
+            def __exit__(self, *a): return False
+            def iter_content(self, chunk_size=65536):
+                yield payload
+
+        with unittest.mock.patch.object(
+                collector.requests, "post", return_value=FakeResp()):
+            result = collector.classify_egress_ips(["8.8.8.8", "1.1.1.1"])
+        self.assertEqual(result["8.8.8.8"]["region"], "JP")
+        self.assertEqual(result["8.8.8.8"]["type"], "residential")
+        self.assertEqual(result["1.1.1.1"]["type"], "datacenter")
+
     def test_fetch_with_fallbacks_switches_on_empty(self):
         primary = "https://raw.githubusercontent.com/a/b/main/sub.txt"
         fallback = "https://cdn.jsdelivr.net/gh/a/b@main/sub.txt"

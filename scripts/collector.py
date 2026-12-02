@@ -541,7 +541,11 @@ def infer_region(line: str) -> str:
 
 
 # --- IP 归属地兜底（仅发布改名阶段、关键词推不出地区时使用） ---
-GEOIP_ENDPOINT = "https://ip-api.com/json/{ip}?fields=status,countryCode"
+# 注意：ip-api 免费档不提供 HTTPS（HTTPS 请求一律返回 status=fail，
+# 2026-12-02 实测确认，出口分类曾因此长期静默失效）。被查的都是
+# 公开订阅里的节点/出口 IP，本身即公开信息，故沿用 HTTP 端点；
+# 结果只用于标注与排序，且有 status/字段健全性校验。
+GEOIP_ENDPOINT = "http://ip-api.com/json/{ip}?fields=status,countryCode"
 GEOIP_TIMEOUT = (3, 5)
 GEOIP_MAX_LOOKUPS = 40
 GEOIP_MAX_BYTES = 65_536
@@ -614,8 +618,8 @@ def region_for_country_code(code) -> str | None:
 def lookup_region_by_ip(ip_text: str) -> str:
     """查公网 IP 的归属国家；任何失败都返回 OTHER，绝不中断发布。
 
-    ip-api 端点已改为 HTTPS（避免明文泄露被查 IP 与结果被篡改）；
-    只查公网 IP、结果按 IP 缓存、超时短；调用方另有每轮次数上限
+    ip-api 免费档不支持 HTTPS（见 GEOIP_ENDPOINT 处注释），沿用
+    HTTP；只查公网 IP、结果按 IP 缓存、超时短；调用方另有每轮次数上限
     （GEOIP_MAX_LOOKUPS）。请求不跟随重定向，读 JSON 前先做大小校验。
     """
     try:
@@ -646,7 +650,7 @@ def lookup_region_by_ip(ip_text: str) -> str:
     return region
 
 
-EGRESS_BATCH_API = "https://ip-api.com/batch?fields=status,countryCode,proxy,hosting,mobile,query"
+EGRESS_BATCH_API = "http://ip-api.com/batch?fields=status,countryCode,proxy,hosting,mobile,query"
 EGRESS_BATCH_MAX_BYTES = 262_144
 
 
@@ -836,6 +840,9 @@ SPEED_UDP_LIMIT = 40
 # 给 TCP 名单保底 ASIA_TCP_QUOTA 个亚洲名额。
 ASIA_REGIONS = {"JP", "HK", "TW", "KR"}
 ASIA_TCP_QUOTA = 30
+# 最近一轮亚洲保底的诊断计数（select_speed_shortlist 写入，main
+# 读进报告 stats，便于从外部核查保底到底看见了多少候选）。
+ASIA_FLOOR_DEBUG: dict = {}
 
 # 存活时长信号（2026-11-20 晚定）：深圳实测对照显示，小而稳定的
 # Pawdroid 订阅 9 个节点有 6 个可用，而我们每小时按「刚测速通过」
@@ -1290,6 +1297,7 @@ def select_speed_shortlist(alive: list[tuple], udp_candidates: list[str], seed: 
     """
     if seed is None:
         seed = int(time.time() // 3600)
+    ASIA_FLOOR_DEBUG.clear()
     rng = random.Random(seed)
     if now is None:
         now = datetime.datetime.now(datetime.timezone.utc)
@@ -1368,9 +1376,16 @@ def select_speed_shortlist(alive: list[tuple], udp_candidates: list[str], seed: 
                     and infer_region(e[0]) in ASIA_REGIONS]
         candidates = measured + labelled
         need = min(ASIA_TCP_QUOTA - asia_in, len(candidates))
+        ASIA_FLOOR_DEBUG.update({
+            "asia_before": asia_in,
+            "candidates_measured": len(measured),
+            "candidates_labelled": len(labelled),
+            "added": 0,
+        })
         if need > 0:
             if len(tcp_shortlist) + need <= SPEED_TCP_LIMIT:
                 tcp_shortlist = tcp_shortlist + candidates[:need]
+                ASIA_FLOOR_DEBUG["added"] = need
             else:
                 protected = {e[0] for e in alive
                              if history_key(e[0]) in priority_keys
@@ -1388,6 +1403,7 @@ def select_speed_shortlist(alive: list[tuple], udp_candidates: list[str], seed: 
                 keep.reverse()
                 room = SPEED_TCP_LIMIT - len(keep)
                 tcp_shortlist = keep + candidates[:min(need, room)]
+                ASIA_FLOOR_DEBUG["added"] = min(need, room)
     # UDP 名单：保送源节点与老兵优先（与 TCP 侧同一存活逻辑），其余
     # 按小时种子轮换，让新面孔也有被测到的机会。
     def udp_pref_rank(line: str) -> tuple:
@@ -2338,6 +2354,7 @@ def main():
         if region in ASIA_REGIONS:
             asia_picks += 1
     stats["asia_shortlist"] = asia_picks
+    stats["asia_floor"] = dict(ASIA_FLOOR_DEBUG)
     print(f"本轮历史条目 {len(history)} 个，测速名单含老兵节点 {veteran_picks} 个、优先源节点 {priority_picks} 个、亚洲地区节点 {asia_picks} 个")
     speed_shortlist = tcp_shortlist + udp_shortlist
 
