@@ -15,6 +15,30 @@ class PublicationGuardTests(unittest.TestCase):
             "discovered_sources": {"https://example.org/list.txt": {"ok": 1}},
         }), encoding="utf-8")
 
+    def test_clash_structure_validation(self):
+        valid_clash = (
+            "proxies:\n"
+            "- name: node-a\n"
+            "  server: 203.0.113.7\n"
+            "proxy-groups:\n"
+            "- name: 🚀 节点选择\n"
+            "- name: ♻️ 自动选择\n"
+            "rules:\n"
+            "- MATCH,🚀 节点选择\n"
+        )
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            self.write_valid(root)
+            (root / "clash.yaml").write_text(valid_clash, encoding="utf-8")
+            self.assertEqual(validate_public_artifacts(root), [])
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            self.write_valid(root)
+            broken = valid_clash.replace("- name: ♻️ 自动选择\n", "")
+            (root / "clash.yaml").write_text(broken, encoding="utf-8")
+            errors = validate_public_artifacts(root)
+            self.assertTrue(any("clash.yaml" in e for e in errors), errors)
+
     def test_accepts_expected_public_artifacts(self):
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)

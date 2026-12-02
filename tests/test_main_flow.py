@@ -121,6 +121,19 @@ class ConfigContractTests(unittest.TestCase):
         for url in sources:
             self.assertTrue(collector.is_allowed_source_url(url), url)
 
+    def test_source_fallbacks_contract(self):
+        sources = set(self._lines("sources.txt"))
+        path = ROOT / "config" / "source_fallbacks.json"
+        fallbacks = json.loads(path.read_text(encoding="utf-8"))
+        self.assertIsInstance(fallbacks, dict)
+        for primary, mirrors in fallbacks.items():
+            self.assertIn(primary, sources)
+            self.assertTrue(mirrors)
+            self.assertEqual(len(mirrors), len(set(mirrors)))
+            for mirror in mirrors:
+                self.assertNotEqual(mirror, primary)
+                self.assertTrue(collector.is_allowed_source_url(mirror), mirror)
+
     def test_priority_sources_are_configured_sources(self):
         sources = set(self._lines("sources.txt"))
         priority = self._lines("priority_sources.txt")

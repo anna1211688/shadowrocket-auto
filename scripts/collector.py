@@ -1741,7 +1741,11 @@ def test_node(line: str):
 EXTRA_SOURCE_HOSTS = {"aa.mibei77.com", "tian.zmxoo.xyz",
                       "node.freeclashnode.com", "www.freeclashnode.com",
                       "blog.banyunxiaoxi.icu", "t.me",
-                      "sfdr.zaixianyouxi.dpdns.org"}
+                      "sfdr.zaixianyouxi.dpdns.org",
+                      # jsdelivr：仅作 GitHub 源的镜像备用地址（出现在
+                      # source_fallbacks.json 里），2026-12-02 用户批准
+                      # 备用地址方案时一并批准。
+                      "cdn.jsdelivr.net"}
 
 
 def is_allowed_source_url(url: str) -> bool:
@@ -1860,6 +1864,46 @@ def fetch_source(url: str) -> list[str]:
                 time.sleep(min(1.0, remaining))
     _record_source_failure(url, str(last_error))
     print(f"[源失败] request failed or response limit exceeded ({last_error})")
+    return []
+
+
+SOURCE_FALLBACKS = ROOT / "config" / "source_fallbacks.json"
+FALLBACK_HITS = 0
+
+
+def _load_source_fallbacks() -> dict[str, list[str]]:
+    """读取源备用地址表 {主地址: [备用地址, ...]}：主地址抓到空结果
+    时按顺序试备用（多为 jsdelivr 镜像）。文件缺失/损坏时返回空表；
+    键与备用地址都必须过同一道白名单校验，不合规的条目整条丢弃。"""
+    try:
+        data = json.loads(SOURCE_FALLBACKS.read_text(encoding="utf-8"))
+    except (OSError, UnicodeError, ValueError):
+        return {}
+    if not isinstance(data, dict):
+        return {}
+    result: dict[str, list[str]] = {}
+    for primary, fallbacks in data.items():
+        if not is_allowed_source_url(primary) or not isinstance(fallbacks, list):
+            continue
+        cleaned = [u for u in fallbacks
+                   if is_allowed_source_url(u) and u != primary]
+        if cleaned:
+            result[primary] = cleaned
+    return result
+
+
+def _fetch_source_with_fallbacks(url: str, fallbacks: dict[str, list[str]]) -> list[str]:
+    """先抓主地址；空结果时按顺序试备用地址，命中即停。"""
+    global FALLBACK_HITS
+    nodes = _fetch_source_safely(url)
+    if nodes:
+        return nodes
+    for fallback in fallbacks.get(url, []):
+        nodes = _fetch_source_safely(fallback)
+        if nodes:
+            FALLBACK_HITS += 1
+            print(f"[源备用] 主地址无产出，已切换备用地址: {fallback}")
+            return nodes
     return []
 
 
@@ -2128,13 +2172,15 @@ def main():
 
     # 2. 拉取所有节点（带重试）；优先源单独收集，不受总量截断影响。
     priority_urls = load_priority_sources()
+    source_fallbacks = _load_source_fallbacks()
     raw_nodes: list[str] = []
     priority_raw_nodes: list[str] = []
     fetched_counts: dict[str, int] = {}
     for offset in range(0, len(sources), MAX_SOURCE_WORKERS):
         batch = sources[offset:offset + MAX_SOURCE_WORKERS]
         with ThreadPoolExecutor(max_workers=MAX_SOURCE_WORKERS) as source_executor:
-            for source_url, nodes in zip(batch, source_executor.map(_fetch_source_safely, batch)):
+            for source_url, nodes in zip(batch, source_executor.map(
+                    lambda u: _fetch_source_with_fallbacks(u, source_fallbacks), batch)):
                 fetched_counts[source_url] = len(nodes)
                 if source_url in priority_urls:
                     priority_raw_nodes.extend(nodes)
@@ -2160,6 +2206,7 @@ def main():
     stats = {"ok": 0, "slow": 0, "timeout": 0, "invalid": 0, "private": 0, "unresolved": 0, "duplicate": 0, "udp_unverified": 0, "internal_error": 0}
     stats["freeclashnode_sources"] = len(fcn_urls)
     stats["sfdr_sources"] = len(sfdr_urls)
+    stats["fallback_hits"] = FALLBACK_HITS
     stats["byxiaoxi_nodes"] = len(byx_uris)
     priority_candidates, other_candidates = collect_candidates(priority_raw_nodes, raw_nodes, stats)
     priority_keys = {history_key(line) for line in priority_candidates}
