@@ -10,7 +10,8 @@
     "repo_queries": [
       "free nodes v2ray subscription",
       "免费节点 订阅",
-      "free proxy nodes shadowrocket"
+      "free proxy nodes shadowrocket",
+      "日本 香港 台湾 韩国 免费节点"
     ]
   },
   "google": {
@@ -18,7 +19,8 @@
     "queries": [
       "免费节点 订阅地址 v2ray 今日",
       "free v2ray nodes subscription today",
-      "raw.githubusercontent.com free nodes sub"
+      "raw.githubusercontent.com free nodes sub",
+      "日本 香港 台湾 韩国 免费节点 订阅地址"
     ]
   },
   "telegram": {
@@ -42,7 +44,8 @@
     "max_videos_per_query": 3,
     "queries": [
       "免费节点 订阅",
-      "free v2ray nodes subscription"
+      "free v2ray nodes subscription",
+      "日本 香港 免费节点"
     ]
   }
 }

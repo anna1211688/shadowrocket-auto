@@ -830,6 +830,12 @@ SPEED_TCP_LIMIT = 200
 # HY2/TUIC 永远进不了订阅、每轮上百个 UDP 候选白白流过（2026-11-21
 # 整改开启 40 个名额，先看真实入选与深圳实测再调整）。
 SPEED_UDP_LIMIT = 40
+# 亚洲近场地区保底（2026-12-02）：日/港/台/韩在全球池里占比低，
+# 测速名单按档位配额+轮换抽取时容易整轮缺席。历史条目的 r 字段
+# 记录实测出口地区，select_speed_shortlist 据此（备注推测次之）
+# 给 TCP 名单保底 ASIA_TCP_QUOTA 个亚洲名额。
+ASIA_REGIONS = {"JP", "HK", "TW", "KR"}
+ASIA_TCP_QUOTA = 30
 
 # 存活时长信号（2026-11-20 晚定）：深圳实测对照显示，小而稳定的
 # Pawdroid 订阅 9 个节点有 6 个可用，而我们每小时按「刚测速通过」
@@ -1195,7 +1201,7 @@ def update_discovered_sources(stored: dict, fetch_results: dict, rediscovered: s
 
 def update_node_history(history: dict, alive_lines, passed_lines, now: datetime.datetime) -> dict:
     """累积本轮结果并修剪：条目 {f:首见, l:最近见, a:测活轮次,
-    p:测通轮次, lp:最近测通时间, s:连续测通轮次}。"""
+    p:测通轮次, lp:最近测通时间, s:连续测通轮次, r:实测出口地区}。"""
     stamp = now.isoformat()
     updated = {key: dict(entry) for key, entry in history.items() if isinstance(entry, dict)}
     for line in set(alive_lines):
@@ -1339,6 +1345,49 @@ def select_speed_shortlist(alive: list[tuple], udp_candidates: list[str], seed: 
         tcp_shortlist.extend(
             _round_robin_by_protocol(leftover, SPEED_TCP_LIMIT - len(tcp_shortlist))
         )
+    # 亚洲地区保底：实测地区（历史 r 字段）优先、备注推测次之；
+    # 名单未满时直接补入，已满时从尾部换出非优先、非亚洲的条目
+    # （老兵/优先源/实测认证/socks5 属于优先集，不被换出）。
+    def known_region(line: str) -> str | None:
+        record = history.get(history_key(line)) or {}
+        if record.get("r"):
+            return record["r"]
+        inferred = infer_region(line)
+        return inferred if inferred != "OTHER" else None
+
+    in_list = set(tcp_shortlist)
+    asia_in = sum(1 for line in tcp_shortlist
+                  if known_region(line) in ASIA_REGIONS)
+    if asia_in < ASIA_TCP_QUOTA:
+        measured = [e[0] for e in alive
+                    if e[0] not in in_list
+                    and (history.get(history_key(e[0])) or {}).get("r") in ASIA_REGIONS]
+        measured_set = set(measured)
+        labelled = [e[0] for e in alive
+                    if e[0] not in in_list and e[0] not in measured_set
+                    and infer_region(e[0]) in ASIA_REGIONS]
+        candidates = measured + labelled
+        need = min(ASIA_TCP_QUOTA - asia_in, len(candidates))
+        if need > 0:
+            if len(tcp_shortlist) + need <= SPEED_TCP_LIMIT:
+                tcp_shortlist = tcp_shortlist + candidates[:need]
+            else:
+                protected = {e[0] for e in alive
+                             if history_key(e[0]) in priority_keys
+                             or is_veteran(history.get(history_key(e[0])), now)
+                             or is_field_verified(e[0], field_networks)
+                             or get_protocol(e[0]) == "socks5"}
+                keep: list[str] = []
+                dropped = 0
+                for line in reversed(tcp_shortlist):
+                    if (dropped < need and line not in protected
+                            and known_region(line) not in ASIA_REGIONS):
+                        dropped += 1
+                        continue
+                    keep.append(line)
+                keep.reverse()
+                room = SPEED_TCP_LIMIT - len(keep)
+                tcp_shortlist = keep + candidates[:min(need, room)]
     # UDP 名单：保送源节点与老兵优先（与 TCP 侧同一存活逻辑），其余
     # 按小时种子轮换，让新面孔也有被测到的机会。
     def udp_pref_rank(line: str) -> tuple:
@@ -2280,7 +2329,16 @@ def main():
                                                           field_networks=field_networks)
     veteran_picks = sum(1 for line in tcp_shortlist if is_veteran(history.get(history_key(line)), run_now))
     priority_picks = sum(1 for line in tcp_shortlist if history_key(line) in priority_keys)
-    print(f"本轮历史条目 {len(history)} 个，测速名单含老兵节点 {veteran_picks} 个、优先源节点 {priority_picks} 个")
+    asia_picks = 0
+    for line in tcp_shortlist:
+        region = (history.get(history_key(line)) or {}).get("r")
+        if not region:
+            inferred = infer_region(line)
+            region = inferred if inferred != "OTHER" else None
+        if region in ASIA_REGIONS:
+            asia_picks += 1
+    stats["asia_shortlist"] = asia_picks
+    print(f"本轮历史条目 {len(history)} 个，测速名单含老兵节点 {veteran_picks} 个、优先源节点 {priority_picks} 个、亚洲地区节点 {asia_picks} 个")
     speed_shortlist = tcp_shortlist + udp_shortlist
 
     import shutil
@@ -2362,6 +2420,14 @@ def main():
     # 本轮结果并入历史（订阅排序与报告的老兵判定都用更新后的历史）。
     history = update_node_history(history, [e[0] for e in alive],
                                   [uri for uri, _ in successful_speed_nodes], run_now)
+    # 实测出口地区回写历史（r 字段）：测速名单的亚洲保底靠它识别
+    # 「测出来是日/港/台/韩」的节点，不必每轮重新地理定位。
+    for uri, result in successful_speed_nodes:
+        region = result.get("egress_region")
+        if region:
+            entry = history.get(history_key(uri))
+            if entry is not None:
+                entry["r"] = region
     # 订阅排序：CF 前置优先，深圳实测认证网段靠前，再按档位、同档
     # 内老兵靠前、再按出口
     # 类型（住宅>移动>未测>机场>代理——深圳实测住宅出口最耐活，出口

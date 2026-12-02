@@ -8,6 +8,8 @@
 # 更新时间: 2026-12-01
 
 # ===== 核心稳定源 =====
+# freenodess 节点池（2026-12-02 用户批准；实测 1,055 去重、816 个系统未见过，亚洲向补充）
+https://raw.githubusercontent.com/freenodess/freenodess/main/nodes/clash.yaml
 https://raw.githubusercontent.com/free18/v2ray/refs/heads/main/v.txt
 https://raw.githubusercontent.com/free-nodes/v2rayfree/main/sub
 https://raw.githubusercontent.com/mahdibland/ShadowsocksAggregator/master/Eternity.txt
