@@ -1,1 +1,20 @@
-{"https://raw.githubusercontent.com/ALIILAPRO/v2rayNG-Config/main/sub.txt":["https://cdn.jsdelivr.net/gh/ALIILAPRO/v2rayNG-Config@main/sub.txt"],"https://raw.githubusercontent.com/anaer/Sub/main/clash.yaml":["https://cdn.jsdelivr.net/gh/anaer/Sub@main/clash.yaml"],"https://raw.githubusercontent.com/free18/v2ray/refs/heads/main/v.txt":["https://cdn.jsdelivr.net/gh/free18/v2ray@main/v.txt"],"https://raw.githubusercontent.com/mahdibland/ShadowsocksAggregator/master/Eternity.txt":["https://cdn.jsdelivr.net/gh/mahdibland/ShadowsocksAggregator@master/Eternity.txt"],"https://raw.githubusercontent.com/sunmiao4458/free-proxy-airport/main/docs/clash.yaml":["https://cdn.jsdelivr.net/gh/sunmiao4458/free-proxy-airport@main/docs/clash.yaml"]}
+{
+  "https://raw.githubusercontent.com/ALIILAPRO/v2rayNG-Config/main/sub.txt": [
+    "https://cdn.jsdelivr.net/gh/ALIILAPRO/v2rayNG-Config@main/sub.txt"
+  ],
+  "https://raw.githubusercontent.com/anaer/Sub/main/clash.yaml": [
+    "https://cdn.jsdelivr.net/gh/anaer/Sub@main/clash.yaml"
+  ],
+  "https://raw.githubusercontent.com/free18/v2ray/refs/heads/main/v.txt": [
+    "https://cdn.jsdelivr.net/gh/free18/v2ray@main/v.txt"
+  ],
+  "https://raw.githubusercontent.com/mahdibland/ShadowsocksAggregator/master/Eternity.txt": [
+    "https://cdn.jsdelivr.net/gh/mahdibland/ShadowsocksAggregator@master/Eternity.txt"
+  ],
+  "https://raw.githubusercontent.com/sunmiao4458/free-proxy-airport/main/docs/clash.yaml": [
+    "https://cdn.jsdelivr.net/gh/sunmiao4458/free-proxy-airport@main/docs/clash.yaml"
+  ],
+  "https://raw.githubusercontent.com/freenodess/freenodess/main/nodes/clash.yaml": [
+    "https://cdn.jsdelivr.net/gh/freenodess/freenodess@main/nodes/clash.yaml"
+  ]
+}

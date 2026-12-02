@@ -398,6 +398,22 @@ class CnTierTests(unittest.TestCase):
         # UDP 名额已开启（SPEED_UDP_LIMIT=40）：25 个候选应全部入选。
         self.assertEqual(len(udp_short), 25)
 
+    def test_shortlist_asia_floor_swaps_in_measured_nodes(self):
+        import datetime as dt
+        now = dt.datetime(2026, 12, 2, tzinfo=dt.timezone.utc)
+        ss_userinfo = base64.urlsafe_b64encode(b"aes-128-gcm:secret").decode().rstrip("=")
+        alive = []
+        for i in range(250):
+            alive.append(self._entry(f"ss://{ss_userinfo}@c{i}.example:8388", "ss"))
+        asia_lines = [f"ss://{ss_userinfo}@asia{i}.example:8388" for i in range(10)]
+        for line in asia_lines:
+            alive.append(self._entry(line, "ss"))
+        history = {collector.history_key(line): {"r": "JP"} for line in asia_lines}
+        tcp, _ = collector.select_speed_shortlist(alive, [], seed=1, history=history, now=now)
+        self.assertEqual(len(tcp), collector.SPEED_TCP_LIMIT)
+        for line in asia_lines:
+            self.assertIn(line, tcp)
+
     def test_shortlist_backfills_from_c_when_ab_short(self):
         alive = []
         for i in range(5):
