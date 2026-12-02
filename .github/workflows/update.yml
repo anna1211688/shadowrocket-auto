@@ -89,7 +89,7 @@ jobs:
     if: github.ref == 'refs/heads/main'
     needs: collect
     runs-on: ubuntu-latest
-    timeout-minutes: 10
+    timeout-minutes: 15
     permissions:
       contents: write
     steps:
@@ -138,6 +138,28 @@ jobs:
             sleep 5
           done
           echo 'Published subscription files to gh-pages (shadowrocket.txt, clash.yaml if generated)'
+      - name: Verify published subscriptions are reachable
+        if: success() && hashFiles('generated-artifacts/shadowrocket.txt') != ''
+        run: |
+          base="https://${GITHUB_REPOSITORY_OWNER}.github.io/${GITHUB_REPOSITORY#*/}"
+          for file in shadowrocket.txt clash.yaml; do
+            if [ "$file" = "clash.yaml" ] && [ ! -f "generated-artifacts/clash.yaml" ]; then
+              continue
+            fi
+            ok=""
+            for attempt in 1 2 3 4 5 6; do
+              if curl -sfL --max-time 20 "$base/$file" -o "/tmp/verify-$file" && [ "$(stat -c%s "/tmp/verify-$file")" -gt 500 ]; then
+                ok=1
+                break
+              fi
+              sleep 20
+            done
+            if [ -z "$ok" ]; then
+              echo "Published file not reachable: $base/$file" >&2
+              exit 1
+            fi
+            echo "Verified reachable: $base/$file ($(stat -c%s "/tmp/verify-$file") bytes)"
+          done
 
       - name: Save generated public artifacts only
         env:
