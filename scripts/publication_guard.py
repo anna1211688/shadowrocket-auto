@@ -67,6 +67,21 @@ def validate_public_artifacts(directory: Path) -> list[str]:
             clash_text = _read_regular_file(clash, MAX_SUBSCRIPTION_BYTES)
             if not clash_text.strip():
                 errors.append("clash.yaml: file is empty")
+            else:
+                # 成品结构验证（只看结构键与分组名，不解析节点内容）：
+                # 生成器回归导致分组/规则缺失时，在发布前拦下，而不是
+                # 等用户导入后才发现订阅不可用。
+                for needle, label in (
+                    ("proxies:", "proxies section"),
+                    ("proxy-groups:", "proxy-groups section"),
+                    ("rules:", "rules section"),
+                    ("🚀 节点选择", "core group 🚀 节点选择"),
+                    ("♻️ 自动选择", "core group ♻️ 自动选择"),
+                ):
+                    if needle not in clash_text:
+                        errors.append(f"clash.yaml: missing {label}")
+                if "\n- name:" not in clash_text and not clash_text.startswith("- name:"):
+                    errors.append("clash.yaml: no proxy entries found")
         except (OSError, UnicodeError, ValueError) as exc:
             errors.append(str(exc))
     return errors

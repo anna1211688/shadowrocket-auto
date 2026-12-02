@@ -1053,6 +1053,47 @@ class DoubaoHardeningTests(unittest.TestCase):
             collector.MIN_PUBLISH_NODES))
         self.assertFalse(collector._below_publish_floor(24))
 
+    def test_source_fallbacks_loader_filters_unlisted(self):
+        import tempfile
+        from pathlib import Path
+        primary = "https://raw.githubusercontent.com/a/b/main/sub.txt"
+        good = "https://cdn.jsdelivr.net/gh/a/b@main/sub.txt"
+        payload = {
+            primary: [good, "https://evil.example.com/x.txt", primary],
+            "https://evil.example.com/main.txt": [good],
+            "not-a-dict-list": "oops",
+        }
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp) / "fb.json"
+            path.write_text(json.dumps(payload), encoding="utf-8")
+            with unittest.mock.patch.object(
+                    collector, "SOURCE_FALLBACKS", path):
+                loaded = collector._load_source_fallbacks()
+        self.assertEqual(loaded, {primary: [good]})
+
+    def test_fetch_with_fallbacks_switches_on_empty(self):
+        primary = "https://raw.githubusercontent.com/a/b/main/sub.txt"
+        fallback = "https://cdn.jsdelivr.net/gh/a/b@main/sub.txt"
+        node = "ss://YWVzLTI1Ni1nY206cHc@203.0.113.7:8388#x"
+        calls = []
+
+        def fake_fetch(url):
+            calls.append(url)
+            return [node] if url == fallback else []
+
+        collector.FALLBACK_HITS = 0
+        with unittest.mock.patch.object(
+                collector, "_fetch_source_safely", side_effect=fake_fetch):
+            result = collector._fetch_source_with_fallbacks(
+                primary, {primary: [fallback]})
+            empty = collector._fetch_source_with_fallbacks(
+                primary, {primary: []})
+        self.assertEqual(result, [node])
+        self.assertEqual(empty, [])
+        self.assertEqual(calls, [primary, fallback, primary])
+        self.assertEqual(collector.FALLBACK_HITS, 1)
+        collector.FALLBACK_HITS = 0
+
     def test_classify_test_exception(self):
         self.assertEqual(
             collector._classify_test_exception(TimeoutError("t")), "timeout")
