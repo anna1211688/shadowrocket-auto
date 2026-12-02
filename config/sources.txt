@@ -51,3 +51,5 @@ https://raw.githubusercontent.com/share-daily/node/main/clash.yaml
 https://raw.githubusercontent.com/ALIILAPRO/v2rayNG-Config/main/sub.txt
 # anaer/Sub 节点池（Clash YAML；2026-12-01 用户批准试跑；实测 2,114 节点、1,239 个系统未见过）
 https://raw.githubusercontent.com/anaer/Sub/main/clash.yaml
+# sunmiao4458/free-proxy-airport 精选小源（Clash YAML；2026-12-02 用户批准；实测 48 节点、30 个系统未见过，对方自带测速预筛）
+https://raw.githubusercontent.com/sunmiao4458/free-proxy-airport/main/docs/clash.yaml
