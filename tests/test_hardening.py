@@ -7,11 +7,12 @@ from scripts import collector, discovery, speedtest
 
 
 class HttpsEndpointsTests(unittest.TestCase):
-    def test_ip_api_endpoints_use_https(self):
-        self.assertTrue(collector.GEOIP_ENDPOINT.startswith("https://"), collector.GEOIP_ENDPOINT)
-        self.assertTrue(collector.EGRESS_BATCH_API.startswith("https://"), collector.EGRESS_BATCH_API)
-        self.assertNotIn("http://ip-api.com", collector.GEOIP_ENDPOINT)
-        self.assertNotIn("http://ip-api.com", collector.EGRESS_BATCH_API)
+    def test_ip_api_endpoints_use_http(self):
+        # 2026-12-02 更正：ip-api 免费档对 HTTPS 一律返回 status=fail，
+        # 此前断言 HTTPS 的测试把出口分类锁死在静默失效状态（实测
+        # classified=0）。被查 IP 均为公开节点/出口地址，沿用 HTTP。
+        self.assertTrue(collector.GEOIP_ENDPOINT.startswith("http://ip-api.com"), collector.GEOIP_ENDPOINT)
+        self.assertTrue(collector.EGRESS_BATCH_API.startswith("http://ip-api.com"), collector.EGRESS_BATCH_API)
 
     @patch("scripts.collector.requests.get")
     def test_lookup_region_uses_no_redirects(self, mocked_get):
