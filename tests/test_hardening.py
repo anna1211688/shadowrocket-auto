@@ -11,8 +11,13 @@ class HttpsEndpointsTests(unittest.TestCase):
         # 2026-12-02 更正：ip-api 免费档对 HTTPS 一律返回 status=fail，
         # 此前断言 HTTPS 的测试把出口分类锁死在静默失效状态（实测
         # classified=0）。被查 IP 均为公开节点/出口地址，沿用 HTTP。
-        self.assertTrue(collector.GEOIP_ENDPOINT.startswith("http://ip-api.com"), collector.GEOIP_ENDPOINT)
-        self.assertTrue(collector.EGRESS_BATCH_API.startswith("http://ip-api.com"), collector.EGRESS_BATCH_API)
+        # 断言用 urlparse 解析后比对（子串前缀断言会被 CodeQL 的
+        # Incomplete URL substring sanitization 规则误报，#1/#2）。
+        from urllib.parse import urlparse
+        for endpoint in (collector.GEOIP_ENDPOINT, collector.EGRESS_BATCH_API):
+            parsed = urlparse(endpoint)
+            self.assertEqual(parsed.scheme, "http", endpoint)
+            self.assertEqual(parsed.hostname, "ip-api.com", endpoint)
 
     @patch("scripts.collector.requests.get")
     def test_lookup_region_uses_no_redirects(self, mocked_get):
