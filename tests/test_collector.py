@@ -1090,8 +1090,9 @@ class DoubaoHardeningTests(unittest.TestCase):
     def test_ip_api_endpoints_use_http(self):
         # ip-api 免费档对 HTTPS 一律返回 status=fail（2026-12-02 实测），
         # 端点必须是 HTTP，否则出口分类与地区兜底会静默失效。
-        self.assertTrue(collector.EGRESS_BATCH_API.startswith("http://"))
-        self.assertTrue(collector.GEOIP_ENDPOINT.startswith("http://"))
+        from urllib.parse import urlparse
+        for endpoint in (collector.EGRESS_BATCH_API, collector.GEOIP_ENDPOINT):
+            self.assertEqual(urlparse(endpoint).scheme, "http", endpoint)
 
     def test_classify_egress_ips_parses_batch(self):
         payload = json.dumps([
