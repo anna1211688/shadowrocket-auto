@@ -650,11 +650,39 @@ def build_clash_config(lines: list[str]) -> dict | None:
         "mode": "rule",
         "log-level": "info",
         "ipv6": False,
+        # DNS 防泄露（2026-12-05 用户批准）：旧配置主解析器是明文
+        # 223.5.5.5 且无分流，国外域名常被国内解析器抢答，检测站
+        # 报「解析器在大陆、出口在国外」。新配置三件套：
+        # 1) fake-ip：走代理的域名不在本地解析，交给节点侧解析，
+        #    解析器位置与出口一致；
+        # 2) 按域名分流解析：geosite:cn 走国内 DoH，其余走国外
+        #    DoH 且以 #组名 后缀指定经节点选择组发出（Mihomo 语法），
+        #    respect-rules 再兜底让 DNS 上游遵循分流规则；
+        # 3) default/proxy-server-nameserver 用国内可直达的上游，
+        #    避免解析 DoH 与节点服务器域名时鸡生蛋。
         "dns": {
             "enable": True,
             "ipv6": False,
-            "nameserver": ["223.5.5.5", "1.1.1.1"],
-            "fallback": ["8.8.8.8", "https://dns.google/dns-query"],
+            "enhanced-mode": "fake-ip",
+            "fake-ip-range": "198.18.0.1/16",
+            "fake-ip-filter": [
+                "*.lan", "*.local", "localhost",
+                "time.*.com", "time.*.gov", "time.*.edu.cn",
+                "time.*.apple.com", "ntp.*.com", "+.pool.ntp.org",
+            ],
+            "respect-rules": True,
+            "default-nameserver": ["223.5.5.5", "119.29.29.29"],
+            "proxy-server-nameserver": ["https://dns.alidns.com/dns-query"],
+            "nameserver": [
+                "https://dns.google/dns-query#🚀 节点选择",
+                "https://cloudflare-dns.com/dns-query#🚀 节点选择",
+            ],
+            "nameserver-policy": {
+                "geosite:cn": [
+                    "https://dns.alidns.com/dns-query",
+                    "https://doh.pub/dns-query",
+                ],
+            },
         },
         "proxies": proxies,
         "proxy-groups": groups,

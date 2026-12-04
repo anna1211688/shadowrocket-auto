@@ -165,6 +165,22 @@ class BuildClashConfigTests(unittest.TestCase):
         self.assertLess(config["rules"].index("RULE-SET,china,DIRECT"),
                         config["rules"].index("GEOIP,CN,DIRECT"))
 
+    def test_dns_anti_leak_configuration(self):
+        # 2026-12-05：防 DNS 泄露不变量——fake-ip 开启、主解析器是
+        # 经节点组发出的国外 DoH、国内域名有独立 DoH 分流策略，
+        # 明文国内 DNS 只许出现在 default-nameserver（引导用）。
+        text = collector.dump_clash_config(self.LINES)
+        dns = yaml.safe_load(text)["dns"]
+        self.assertEqual(dns["enhanced-mode"], "fake-ip")
+        self.assertTrue(dns["respect-rules"])
+        for server in dns["nameserver"]:
+            self.assertTrue(server.startswith("https://"), server)
+            self.assertIn("#🚀 节点选择", server)
+        self.assertIn("geosite:cn", dns["nameserver-policy"])
+        for server in dns["nameserver-policy"]["geosite:cn"]:
+            self.assertTrue(server.startswith("https://"), server)
+        self.assertNotIn("223.5.5.5", dns["nameserver"])
+
     def test_empty_or_unconvertible_returns_none(self):
         self.assertIsNone(collector.build_clash_config([]))
         self.assertIsNone(collector.dump_clash_config(["not a uri"]))
