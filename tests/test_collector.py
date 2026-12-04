@@ -414,6 +414,29 @@ class CnTierTests(unittest.TestCase):
         for line in asia_lines:
             self.assertIn(line, tcp)
 
+    def test_shortlist_asia_floor_can_evict_priority_tail(self):
+        # 回归（2026-12-05 实测 added=0）：首版保底把优先源也列入
+        # 换出保护，名单被保护对象占满时亚洲候选一个都补不进。
+        # 收窄后优先源尾部成员可被换出，保底必须生效。
+        import datetime as dt
+        now = dt.datetime(2026, 12, 5, tzinfo=dt.timezone.utc)
+        ss_userinfo = base64.urlsafe_b64encode(b"aes-128-gcm:secret").decode().rstrip("=")
+        alive = []
+        plain = [f"ss://{ss_userinfo}@c{i}.example:8388" for i in range(250)]
+        for line in plain:
+            alive.append(self._entry(line, "ss"))
+        asia_lines = [f"ss://{ss_userinfo}@asia{i}.example:8388#🇯🇵日本东京{i}" for i in range(10)]
+        for line in asia_lines:
+            alive.append(self._entry(line, "ss"))
+        priority_keys = {collector.history_key(line) for line in plain}
+        tcp, _ = collector.select_speed_shortlist(
+            alive, [], seed=1, history={}, now=now, priority_keys=priority_keys)
+        self.assertEqual(len(tcp), collector.SPEED_TCP_LIMIT)
+        for line in asia_lines:
+            self.assertIn(line, tcp)
+        self.assertEqual(collector.ASIA_FLOOR_DEBUG.get("added"), 10)
+        self.assertEqual(collector.ASIA_FLOOR_DEBUG.get("dropped"), 10)
+
     def test_shortlist_backfills_from_c_when_ab_short(self):
         alive = []
         for i in range(5):

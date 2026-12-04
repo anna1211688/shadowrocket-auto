@@ -1354,8 +1354,11 @@ def select_speed_shortlist(alive: list[tuple], udp_candidates: list[str], seed: 
             _round_robin_by_protocol(leftover, SPEED_TCP_LIMIT - len(tcp_shortlist))
         )
     # 亚洲地区保底：实测地区（历史 r 字段）优先、备注推测次之；
-    # 名单未满时直接补入，已满时从尾部换出非优先、非亚洲的条目
-    # （老兵/优先源/实测认证/socks5 属于优先集，不被换出）。
+    # 名单未满时直接补入，已满时从尾部换出非亚洲条目。换出保护
+    # 只留老兵与实测认证网段（2026-12-05 收窄：首版把优先源与
+    # socks5 也列入保护，实测一轮 added=0——名单几乎全被保护
+    # 对象占满、尾部无位可腾；优先源的加权在候选排序与发布去重
+    # 阶段已有，不必在保底换人时再保一次）。
     def known_region(line: str) -> str | None:
         record = history.get(history_key(line)) or {}
         if record.get("r"):
@@ -1388,10 +1391,9 @@ def select_speed_shortlist(alive: list[tuple], udp_candidates: list[str], seed: 
                 ASIA_FLOOR_DEBUG["added"] = need
             else:
                 protected = {e[0] for e in alive
-                             if history_key(e[0]) in priority_keys
-                             or is_veteran(history.get(history_key(e[0])), now)
-                             or is_field_verified(e[0], field_networks)
-                             or get_protocol(e[0]) == "socks5"}
+                             if is_veteran(history.get(history_key(e[0])), now)
+                             or is_field_verified(e[0], field_networks)}
+                ASIA_FLOOR_DEBUG["protected"] = len(protected & in_list)
                 keep: list[str] = []
                 dropped = 0
                 for line in reversed(tcp_shortlist):
@@ -1404,6 +1406,7 @@ def select_speed_shortlist(alive: list[tuple], udp_candidates: list[str], seed: 
                 room = SPEED_TCP_LIMIT - len(keep)
                 tcp_shortlist = keep + candidates[:min(need, room)]
                 ASIA_FLOOR_DEBUG["added"] = min(need, room)
+                ASIA_FLOOR_DEBUG["dropped"] = dropped
     # UDP 名单：保送源节点与老兵优先（与 TCP 侧同一存活逻辑），其余
     # 按小时种子轮换，让新面孔也有被测到的机会。
     def udp_pref_rank(line: str) -> tuple:
