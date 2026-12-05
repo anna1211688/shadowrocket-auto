@@ -437,6 +437,39 @@ class CnTierTests(unittest.TestCase):
         self.assertEqual(collector.ASIA_FLOOR_DEBUG.get("added"), 10)
         self.assertEqual(collector.ASIA_FLOOR_DEBUG.get("dropped"), 10)
 
+    def test_shortlist_asia_floor_can_evict_veteran_tail(self):
+        # 回归（2026-12-05 二轮实测 added=0）：收窄到只保护老兵后，
+        # 线上 200 个位置仍全被老兵占满（protected=200、dropped=0）
+        # ——老兵门槛低且名单构建优先老兵，名单天生被老兵饱和。
+        # 用户选 B 方案：保底换人不再豁免老兵，本测试把全部候选
+        # 都做成老兵，保底必须照样从尾部换入亚洲候选。
+        import datetime as dt
+        now = dt.datetime(2026, 12, 5, tzinfo=dt.timezone.utc)
+        ss_userinfo = base64.urlsafe_b64encode(b"aes-128-gcm:secret").decode().rstrip("=")
+        alive = []
+        plain = [f"ss://{ss_userinfo}@c{i}.example:8388" for i in range(250)]
+        for line in plain:
+            alive.append(self._entry(line, "ss"))
+        asia_lines = [f"ss://{ss_userinfo}@asia{i}.example:8388#🇯🇵日本东京{i}" for i in range(10)]
+        for line in asia_lines:
+            alive.append(self._entry(line, "ss"))
+        history = {}
+        for line in plain:
+            history[collector.history_key(line)] = {
+                "f": (now - dt.timedelta(days=3)).isoformat(),
+                "l": now.isoformat(), "a": 30, "p": 10,
+            }
+        # 前置条件自检：普通候选必须全是老兵，否则测试没模拟到饱和。
+        for line in plain:
+            self.assertTrue(collector.is_veteran(history[collector.history_key(line)], now))
+        tcp, _ = collector.select_speed_shortlist(
+            alive, [], seed=1, history=history, now=now)
+        self.assertEqual(len(tcp), collector.SPEED_TCP_LIMIT)
+        for line in asia_lines:
+            self.assertIn(line, tcp)
+        self.assertEqual(collector.ASIA_FLOOR_DEBUG.get("added"), 10)
+        self.assertEqual(collector.ASIA_FLOOR_DEBUG.get("dropped"), 10)
+
     def test_shortlist_backfills_from_c_when_ab_short(self):
         alive = []
         for i in range(5):

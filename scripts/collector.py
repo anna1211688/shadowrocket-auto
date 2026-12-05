@@ -1355,10 +1355,13 @@ def select_speed_shortlist(alive: list[tuple], udp_candidates: list[str], seed: 
         )
     # 亚洲地区保底：实测地区（历史 r 字段）优先、备注推测次之；
     # 名单未满时直接补入，已满时从尾部换出非亚洲条目。换出保护
-    # 只留老兵与实测认证网段（2026-12-05 收窄：首版把优先源与
-    # socks5 也列入保护，实测一轮 added=0——名单几乎全被保护
-    # 对象占满、尾部无位可腾；优先源的加权在候选排序与发布去重
-    # 阶段已有，不必在保底换人时再保一次）。
+    # 只留实测认证网段（2026-12-05 二次收窄，用户选 B 方案：首轮
+    # 把优先源/socks5 移出保护后实测仍 added=0，新诊断照出 200 个
+    # 位置全被老兵占满——老兵门槛低、名单构建又优先老兵，保护老
+    # 兵等于保护整张名单。故保底换人不再豁免老兵：从尾部按优先
+    # 级最低者换出，老兵的资历加权在候选排序与发布排序里照旧有
+    # 效，只是不能再把亚洲名额堵死。实测认证网段是用户逐个实测
+    # 的资产，数量少，继续豁免；protected 诊断计数随之只统计它。）
     def known_region(line: str) -> str | None:
         record = history.get(history_key(line)) or {}
         if record.get("r"):
@@ -1391,8 +1394,7 @@ def select_speed_shortlist(alive: list[tuple], udp_candidates: list[str], seed: 
                 ASIA_FLOOR_DEBUG["added"] = need
             else:
                 protected = {e[0] for e in alive
-                             if is_veteran(history.get(history_key(e[0])), now)
-                             or is_field_verified(e[0], field_networks)}
+                             if is_field_verified(e[0], field_networks)}
                 ASIA_FLOOR_DEBUG["protected"] = len(protected & in_list)
                 keep: list[str] = []
                 dropped = 0
