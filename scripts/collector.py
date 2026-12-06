@@ -840,6 +840,13 @@ SPEED_UDP_LIMIT = 40
 # 给 TCP 名单保底 ASIA_TCP_QUOTA 个亚洲名额。
 ASIA_REGIONS = {"JP", "HK", "TW", "KR"}
 ASIA_TCP_QUOTA = 30
+# 发布级亚洲保底（2026-12-06）：短名单保底只管进测速，发布段的
+# 排序（老兵优先）＋实测整形（未认证 SS/Vision/HY2 只留探索位）
+# 会把亚洲节点整批刷掉——2026-12-06 实测一轮短名单亚洲 27 个、
+# 最终订阅 20 个里亚洲 0 个。用户拍板在整形之后再设一道保底：
+# apply_asia_publish_floor 从被整形刷掉的节点里捞回亚洲节点，
+# 发布名单里保底 ASIA_PUBLISH_QUOTA 个。
+ASIA_PUBLISH_QUOTA = 5
 # 最近一轮亚洲保底的诊断计数（select_speed_shortlist 写入，main
 # 读进报告 stats，便于从外部核查保底到底看见了多少候选）。
 ASIA_FLOOR_DEBUG: dict = {}
@@ -930,6 +937,74 @@ def apply_field_evidence_shaping(ranked_nodes, field_networks=None):
             continue
         kept.append((uri, result))
     return kept, stats
+
+
+def apply_asia_publish_floor(kept, dropped, history, field_networks=None):
+    """发布级亚洲保底：整形之后给发布名单保底 ASIA_PUBLISH_QUOTA
+    个亚洲名额，返回 (名单, 统计)。
+
+    候选只来自 dropped（通过测速与深圳白名单、被实测整形刷掉的
+    节点，按发布排序排列）——白名单没过的类型不借保底复活，整形
+    的探索位结论也不推翻，只在上限内捞回。地区判定与短名单保底
+    同口径：实测优先（本轮 egress_region 或历史 r 字段），备注
+    推测（infer_region）兜底，实测候选排在标注候选之前。名单未
+    满 MAX_NODES 时直接补入；已满时从尾部换出非亚洲条目，换出
+    保护只留实测认证网段（与短名单保底 B 方案同口径：老兵不豁
+    免，否则名单被老兵饱和时保底永远 added=0）。
+    """
+    def region_of(item):
+        uri, result = item
+        measured = result.get("egress_region") or (
+            history.get(history_key(uri)) or {}).get("r")
+        if measured:
+            return measured, True
+        inferred = infer_region(uri)
+        return (inferred, False) if inferred != "OTHER" else (None, False)
+
+    stats = {"asia_before": 0, "candidates_measured": 0,
+             "candidates_labelled": 0, "added": 0, "protected": 0,
+             "dropped": 0}
+    asia_in = sum(1 for item in kept if region_of(item)[0] in ASIA_REGIONS)
+    stats["asia_before"] = asia_in
+    if asia_in >= ASIA_PUBLISH_QUOTA:
+        return kept, stats
+    kept_uris = {uri for uri, _ in kept}
+    measured_candidates = []
+    labelled_candidates = []
+    for item in dropped:
+        if item[0] in kept_uris:
+            continue
+        region, is_measured = region_of(item)
+        if region in ASIA_REGIONS:
+            (measured_candidates if is_measured
+             else labelled_candidates).append(item)
+    stats["candidates_measured"] = len(measured_candidates)
+    stats["candidates_labelled"] = len(labelled_candidates)
+    candidates = measured_candidates + labelled_candidates
+    need = min(ASIA_PUBLISH_QUOTA - asia_in, len(candidates))
+    if need <= 0:
+        return kept, stats
+    if len(kept) + need <= MAX_NODES:
+        stats["added"] = need
+        return list(kept) + candidates[:need], stats
+    protected = {uri for uri, _ in kept
+                 if is_field_verified(uri, field_networks)}
+    stats["protected"] = len(protected)
+    keep = []
+    dropped_count = 0
+    excess = len(kept) + need - MAX_NODES
+    for item in reversed(kept):
+        if (dropped_count < excess and item[0] not in protected
+                and region_of(item)[0] not in ASIA_REGIONS):
+            dropped_count += 1
+            continue
+        keep.append(item)
+    keep.reverse()
+    room = MAX_NODES - len(keep)
+    stats["added"] = min(need, room)
+    stats["dropped"] = dropped_count
+    return keep + candidates[:stats["added"]], stats
+
 
 def history_key(line: str) -> str:
     """节点在历史中的身份：用去重键（忽略备注名）的哈希。"""
@@ -2474,12 +2549,25 @@ def main():
     if stats["shenzhen_filtered"]:
         print(f"深圳实测白名单：滤除未实测验证类型 {stats['shenzhen_filtered']} 个，保留 {len(ranked_nodes)} 个")
     # 大陆实测整形：Vision 出口门槛 + HY2 封顶（见整形函数的实测依据）。
+    pre_shaping_nodes = ranked_nodes
     ranked_nodes, shaping_stats = apply_field_evidence_shaping(ranked_nodes, field_networks)
     stats.update(shaping_stats)
     if any(shaping_stats.values()):
         print(f"大陆实测整形：未达标 Vision 超探索位滤除 {shaping_stats['vision_exploration_dropped']} 个、"
               f"HY2 超封顶滤除 {shaping_stats['hy2_capped']} 个、"
               f"未认证 SS 超探索位滤除 {shaping_stats['ss_exploration_dropped']} 个，保留 {len(ranked_nodes)} 个")
+    # 发布级亚洲保底（2026-12-06）：整形刷掉的亚洲节点在此捞回，
+    # 候选池只限整形丢弃部分（白名单滤掉的不复活）。
+    kept_uris = {uri for uri, _ in ranked_nodes}
+    shaping_dropped = [item for item in pre_shaping_nodes if item[0] not in kept_uris]
+    ranked_nodes, asia_publish_stats = apply_asia_publish_floor(
+        ranked_nodes, shaping_dropped, history, field_networks)
+    stats["asia_publish_floor"] = asia_publish_stats
+    if asia_publish_stats["added"]:
+        print(f"发布级亚洲保底：整形后亚洲 {asia_publish_stats['asia_before']} 个，"
+              f"从整形丢弃池捞回 {asia_publish_stats['added']} 个"
+              f"（实测候选 {asia_publish_stats['candidates_measured']}、"
+              f"标注候选 {asia_publish_stats['candidates_labelled']}）")
     selected = [uri for uri, _ in ranked_nodes[:MAX_NODES]]
     stats["field_verified"] = sum(1 for uri in selected if is_field_verified(uri, field_networks))
     if _below_publish_floor(len(selected)):

@@ -862,6 +862,77 @@ class FieldEvidenceShapingTests(unittest.TestCase):
         self.assertTrue(any(u.startswith("ss://") for u, _ in kept))
 
 
+class AsiaPublishFloorTests(unittest.TestCase):
+    """发布级亚洲保底（2026-12-06）：整形之后捞回亚洲节点，上限 5。"""
+
+    def _ss(self, host, name=""):
+        return (f"ss://eA@{host}:8388#{name}", {"download_mbps": 1.0})
+
+    def _socks(self, host):
+        return (f"socks5://u:p@{host}:1080#s", {"download_mbps": 1.0})
+
+    def test_floor_backfills_labelled_asia_from_shaping_dropped(self):
+        kept = [self._socks(f"198.51.100.{i}") for i in range(1, 4)]
+        dropped = [self._ss(f"203.0.113.{i}", f"🇯🇵日本东京{i}") for i in range(1, 9)]
+        dropped.append(self._ss("203.0.113.99", "🇮🇹意大利"))
+        out, stats = collector.apply_asia_publish_floor(kept, dropped, {}, [])
+        self.assertEqual(stats["asia_before"], 0)
+        self.assertEqual(stats["candidates_labelled"], 8)
+        self.assertEqual(stats["candidates_measured"], 0)
+        self.assertEqual(stats["added"], collector.ASIA_PUBLISH_QUOTA)
+        asia = [u for u, _ in out if "🇯🇵" in u]
+        self.assertEqual(len(asia), collector.ASIA_PUBLISH_QUOTA)
+        self.assertEqual(len(out), 3 + collector.ASIA_PUBLISH_QUOTA)
+
+    def test_floor_prefers_measured_over_labelled(self):
+        kept = [self._socks("198.51.100.1")]
+        labelled = self._ss("203.0.113.1", "🇯🇵日本")
+        measured_uri, _ = self._ss("203.0.113.2", "plain-name")
+        measured = (measured_uri, {"download_mbps": 1.0, "egress_region": "HK"})
+        out, stats = collector.apply_asia_publish_floor(
+            kept, [labelled, measured], {}, [])
+        self.assertEqual(stats["candidates_measured"], 1)
+        self.assertEqual(stats["candidates_labelled"], 1)
+        self.assertEqual(stats["added"], 2)
+        # 实测候选排在标注候选之前补入。
+        self.assertEqual(out[1][0], measured_uri)
+        self.assertEqual(out[2][0], labelled[0])
+
+    def test_floor_uses_history_region_as_measured(self):
+        kept = [self._socks("198.51.100.1")]
+        uri, result = self._ss("203.0.113.5", "no-region-in-name")
+        history = {collector.history_key(uri): {"r": "TW"}}
+        out, stats = collector.apply_asia_publish_floor(
+            kept, [(uri, result)], history, [])
+        self.assertEqual(stats["candidates_measured"], 1)
+        self.assertEqual(stats["added"], 1)
+
+    def test_floor_noop_when_quota_already_met(self):
+        kept = [self._ss(f"203.0.113.{i}", f"🇰🇷韩国{i}") for i in range(1, 7)]
+        dropped = [self._ss("203.0.113.99", "🇯🇵日本")]
+        out, stats = collector.apply_asia_publish_floor(kept, dropped, {}, [])
+        self.assertEqual(out, kept)
+        self.assertEqual(stats["added"], 0)
+
+    def test_floor_swaps_tail_when_list_full_and_protects_verified(self):
+        import ipaddress as _ip
+        nets = [_ip.ip_network("202.50.253.0/24")]
+        kept = [self._socks(f"198.51.{i // 200}.{i % 200 + 1}")
+                for i in range(collector.MAX_NODES - 1)]
+        # 尾部放一个认证网段节点：换人时必须跳过它。
+        verified_tail = (f"socks5://u:p@202.50.253.9:1080#s", {"download_mbps": 1.0})
+        kept.append(verified_tail)
+        self.assertEqual(len(kept), collector.MAX_NODES)
+        dropped = [self._ss(f"203.0.113.{i}", f"🇯🇵日本{i}")
+                   for i in range(1, 6)]
+        out, stats = collector.apply_asia_publish_floor(kept, dropped, {}, nets)
+        self.assertEqual(len(out), collector.MAX_NODES)
+        self.assertEqual(stats["added"], collector.ASIA_PUBLISH_QUOTA)
+        self.assertEqual(stats["dropped"], collector.ASIA_PUBLISH_QUOTA)
+        self.assertEqual(stats["protected"], 1)
+        self.assertIn(verified_tail, out)
+
+
 class FreeClashNodeSourceTests(unittest.TestCase):
     """FreeClashNode 每日源：白名单、链接提取与日期兜底。"""
 
