@@ -60,9 +60,5 @@ https://leidahub.top/v2ray.txt
 # leidahub 日本专用文件（同主机，2026-12-06 用户批准追加；实测 319 条全日本标注、189 个独立端点，其中 181 个不在 v2ray.txt 里）
 https://leidahub.top/by-country/japan.txt
 
-# chenzhihan1751-cyber/node-sub-zixf 聚合源（2026-12-06 用户批准试跑；
-# Grok 整改时加入并经 Anna 实测属实：762 节点、亚洲标注 57；自称聚合
-# 9 个公开源并做清洗去重 + TCP 检测，与现有池重叠率待试跑一轮后评估。
-# 同批加入的 Au1rxx 国家文件与 0xRadikal 共 10 条 URL 经实测全部 404
-# ——路径不存在，已删除。）
-https://raw.githubusercontent.com/chenzhihan1751-cyber/node-sub-zixf/main/sub/v2ray.txt
+# 注：chenzhihan1751-cyber/node-sub-zixf 曾于 2026-12-06 试跑约 6 轮，
+# 报告中无任何候选/发布贡献痕迹，用户裁定删除，不再加入。
