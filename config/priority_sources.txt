@@ -13,3 +13,7 @@ https://aa.mibei77.com/202611/11.2064bagtq.txt
 # 固定地址，项目方每 10 分钟复检。
 https://raw.githubusercontent.com/hello-world-1989/cn-news/main/end-gfw-free
 https://tian.zmxoo.xyz/linkapi
+# sunmiao4458 精选小源（自带测速预筛，节点少而精）
+https://raw.githubusercontent.com/sunmiao4458/free-proxy-airport/main/docs/clash.yaml
+# leidahub 日本专用（亚洲近场重点补充，节点规模适中）
+https://leidahub.top/by-country/japan.txt
