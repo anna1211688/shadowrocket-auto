@@ -5,7 +5,7 @@
 # FreeClashNode、sfdr 每日节点、小汐搬运博客与 t.me 频道页），
 # 不开放通配。带日期的每日源（FreeClashNode、sfdr）不在此列，
 # 由代码按日期解析。
-# 更新时间: 2026-12-01
+# 更新时间: 2026-12-06（全部整改：扩大亚洲向源 + 参数优化）
 
 # ===== 核心稳定源 =====
 # freenodess 节点池（2026-12-02 用户批准；实测 1,055 去重、816 个系统未见过，亚洲向补充）
@@ -59,3 +59,19 @@ https://raw.githubusercontent.com/sunmiao4458/free-proxy-airport/main/docs/clash
 https://leidahub.top/v2ray.txt
 # leidahub 日本专用文件（同主机，2026-12-06 用户批准追加；实测 319 条全日本标注、189 个独立端点，其中 181 个不在 v2ray.txt 里）
 https://leidahub.top/by-country/japan.txt
+
+# ===== 2026-12-06 全部整改新增：亚洲近场 + 预筛优质源 =====
+# Au1rxx 按国家拆分（预筛后质量更高，优先补日/韩/新/港/台）
+https://raw.githubusercontent.com/Au1rxx/free-vpn-subscriptions/main/output/v2ray-base64-JP.txt
+https://raw.githubusercontent.com/Au1rxx/free-vpn-subscriptions/main/output/v2ray-base64-KR.txt
+https://raw.githubusercontent.com/Au1rxx/free-vpn-subscriptions/main/output/v2ray-base64-SG.txt
+https://raw.githubusercontent.com/Au1rxx/free-vpn-subscriptions/main/output/v2ray-base64-HK.txt
+https://raw.githubusercontent.com/Au1rxx/free-vpn-subscriptions/main/output/v2ray-base64-TW.txt
+# 0xRadikal 国家文件（每 15 分钟更新，GeoIP 分组）
+https://raw.githubusercontent.com/0xRadikal/Free-v2ray-Configs/main/Countries/JP.txt
+https://raw.githubusercontent.com/0xRadikal/Free-v2ray-Configs/main/Countries/KR.txt
+https://raw.githubusercontent.com/0xRadikal/Free-v2ray-Configs/main/Countries/SG.txt
+https://raw.githubusercontent.com/0xRadikal/Free-v2ray-Configs/main/Countries/HK.txt
+https://raw.githubusercontent.com/0xRadikal/Free-v2ray-Configs/main/Countries/TW.txt
+# 清洗去重 + TCP 存活检测的小聚合源
+https://raw.githubusercontent.com/chenzhihan1751-cyber/node-sub-zixf/main/sub/v2ray.txt
