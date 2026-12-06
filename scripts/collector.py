@@ -1883,10 +1883,14 @@ def test_node(line: str):
 # sfdr.zaixianyouxi.dpdns.org：TG-NAV/clashnode 每日节点文件主机，
 # 2026-12-01 用户批准加入（普通源）。文件链接同样带日期、每日更换，
 # 由 resolve_sfdr_sources 按日期规律解析（只要 .txt URI 列表）。
+# leidahub.top：免费节点雷达，2026-12-06 用户批准加入（普通源，
+# 试跑观察）。实测 v2ray.txt 500 节点、亚洲 106（港 28/新 27/韩 21/
+# 台 19/日 11），与 free18 端点重叠仅 12；radarhub.top 是它的镜像，
+# 不重复加。只取 v2ray.txt（URI 列表），clash.yaml 是同一批节点。
 EXTRA_SOURCE_HOSTS = {"aa.mibei77.com", "tian.zmxoo.xyz",
                       "node.freeclashnode.com", "www.freeclashnode.com",
                       "blog.banyunxiaoxi.icu", "t.me",
-                      "sfdr.zaixianyouxi.dpdns.org",
+                      "sfdr.zaixianyouxi.dpdns.org", "leidahub.top",
                       # jsdelivr：仅作 GitHub 源的镜像备用地址（出现在
                       # source_fallbacks.json 里），2026-12-02 用户批准
                       # 备用地址方案时一并批准。
