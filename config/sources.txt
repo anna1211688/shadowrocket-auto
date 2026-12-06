@@ -55,3 +55,5 @@ https://raw.githubusercontent.com/ALIILAPRO/v2rayNG-Config/main/sub.txt
 https://raw.githubusercontent.com/anaer/Sub/main/clash.yaml
 # sunmiao4458/free-proxy-airport 精选小源（Clash YAML；2026-12-02 用户批准；实测 48 节点、30 个系统未见过，对方自带测速预筛）
 https://raw.githubusercontent.com/sunmiao4458/free-proxy-airport/main/docs/clash.yaml
+# leidahub.top 免费节点雷达（v2ray URI 列表；2026-12-06 用户批准试跑；实测 500 节点、亚洲 106 个，日韩供给为现有源里最强）
+https://leidahub.top/v2ray.txt

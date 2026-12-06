@@ -933,6 +933,23 @@ class AsiaPublishFloorTests(unittest.TestCase):
         self.assertIn(verified_tail, out)
 
 
+class LeidahubSourceTests(unittest.TestCase):
+    """leidahub 免费节点雷达（2026-12-06 用户批准）：白名单精确主机。"""
+
+    def test_host_allowlisted_exactly(self):
+        self.assertTrue(collector.is_allowed_source_url(
+            "https://leidahub.top/v2ray.txt"))
+        # 子域/仿冒主机不放行；镜像 radarhub.top 未批准，不放行。
+        self.assertFalse(collector.is_allowed_source_url(
+            "https://evil.leidahub.top/v2ray.txt"))
+        self.assertFalse(collector.is_allowed_source_url(
+            "https://leidahub.top.evil.com/v2ray.txt"))
+        self.assertFalse(collector.is_allowed_source_url(
+            "http://leidahub.top/v2ray.txt"))
+        self.assertFalse(collector.is_allowed_source_url(
+            "https://radarhub.top/clash.yaml"))
+
+
 class FreeClashNodeSourceTests(unittest.TestCase):
     """FreeClashNode 每日源：白名单、链接提取与日期兜底。"""
 
