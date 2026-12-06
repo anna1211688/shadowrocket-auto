@@ -57,3 +57,5 @@ https://raw.githubusercontent.com/anaer/Sub/main/clash.yaml
 https://raw.githubusercontent.com/sunmiao4458/free-proxy-airport/main/docs/clash.yaml
 # leidahub.top 免费节点雷达（v2ray URI 列表；2026-12-06 用户批准试跑；实测 500 节点、亚洲 106 个，日韩供给为现有源里最强）
 https://leidahub.top/v2ray.txt
+# leidahub 日本专用文件（同主机，2026-12-06 用户批准追加；实测 319 条全日本标注、189 个独立端点，其中 181 个不在 v2ray.txt 里）
+https://leidahub.top/by-country/japan.txt

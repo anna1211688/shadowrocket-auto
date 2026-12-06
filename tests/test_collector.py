@@ -939,6 +939,8 @@ class LeidahubSourceTests(unittest.TestCase):
     def test_host_allowlisted_exactly(self):
         self.assertTrue(collector.is_allowed_source_url(
             "https://leidahub.top/v2ray.txt"))
+        self.assertTrue(collector.is_allowed_source_url(
+            "https://leidahub.top/by-country/japan.txt"))
         # 子域/仿冒主机不放行；镜像 radarhub.top 未批准，不放行。
         self.assertFalse(collector.is_allowed_source_url(
             "https://evil.leidahub.top/v2ray.txt"))
