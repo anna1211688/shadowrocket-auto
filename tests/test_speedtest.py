@@ -254,8 +254,9 @@ class ParallelRankTests(unittest.TestCase):
         ]
         calls = []
 
-        def fake_measure(uri, binary, deadline_seconds=None):
-            calls.append((uri, deadline_seconds))
+        def fake_measure(uri, binary, deadline_seconds=None,
+                         download_url=speedtest.DOWNLOAD_URL):
+            calls.append((uri, deadline_seconds, download_url))
             return {"status": "ok", "stage": "complete", "download_mbps": 10.0, "samples_mbps": [10.0]}
 
         with unittest.mock.patch.object(speedtest, "measure_node", fake_measure):
@@ -264,10 +265,13 @@ class ParallelRankTests(unittest.TestCase):
                 extended_deadline_uris={nodes[2]},
                 extended_deadline_seconds=75)
         self.assertEqual(len(successful), 3)
-        self.assertEqual(calls[0], (nodes[2], 75))
+        # 亚洲通道：先测、75 秒截止、下载目标换大陆文件（2026-12-08）。
+        self.assertEqual(calls[0], (nodes[2], 75, speedtest.CN_DOWNLOAD_URL))
         self.assertEqual(
-            sorted(seconds for _, seconds in calls[1:]),
+            sorted(seconds for _, seconds, _ in calls[1:]),
             [speedtest.NODE_TEST_DEADLINE_SECONDS] * 2)
+        for _, _, url in calls[1:]:
+            self.assertEqual(url, speedtest.DOWNLOAD_URL)
 
 
 if __name__ == "__main__":

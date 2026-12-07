@@ -1548,6 +1548,110 @@ def select_speed_shortlist(alive: list[tuple], udp_candidates: list[str], seed: 
     return tcp_shortlist, udp_shortlist
 
 
+GLOBALPING_API = "https://api.globalping.io/v1/measurements"
+CN_PRESCREEN_MAX_ENDPOINTS = 60
+CN_PRESCREEN_BUDGET_SECONDS = 180.0
+
+
+def gp_tcp_verdict(payload: dict) -> bool | None:
+    """Globalping HTTP 测量结果 → 大陆 TCP 可达性判定（纯函数）。
+
+    判据（2026-12-08 实测标定）：TCP 握手完成时 timings.tcp 必为
+    数值，与 HTTP 层成败无关——对 Xray 端口发明文 HTTP 请求会
+    得到 status=failed / "other side closed"，但 tcp=127ms，
+    服务器从大陆真实可达。任一探针握上手即判可达；全部探针
+    tcp 均为 null 才判不可达；无结果返回 None（未知，不淘汰）。
+    """
+    results = payload.get("results") or []
+    if not results:
+        return None
+    for entry in results:
+        timings = (entry.get("result") or {}).get("timings") or {}
+        if isinstance(timings.get("tcp"), (int, float)):
+            return True
+    return False
+
+
+def _globalping_create(host: str, port: int) -> str | None:
+    """向 Globalping 下一个测量：大陆 eyeball 探针 ×2 对节点服务
+    器端口做 HTTP 探测（只看 TCP 握手，见 gp_tcp_verdict）。"""
+    body = json.dumps({
+        "type": "http", "target": host,
+        "locations": [{"country": "CN", "tags": ["eyeball-network"], "limit": 2}],
+        "measurementOptions": {"port": int(port), "protocol": "HTTP",
+                               "request": {"method": "GET", "path": "/"}},
+    }).encode("utf-8")
+    request = urllib.request.Request(
+        GLOBALPING_API, data=body, method="POST",
+        headers={"Content-Type": "application/json",
+                 "User-Agent": "shadowrocket-auto-cn-prescreen/1.0"})
+    with urllib.request.urlopen(request, timeout=15) as response:
+        return json.loads(response.read().decode("utf-8")).get("id")
+
+
+def _globalping_poll(measurement_id: str, deadline: float) -> bool | None:
+    """轮询测量结果直到 finished 或超过 deadline；异常返回 None。"""
+    while time.monotonic() < deadline:
+        try:
+            request = urllib.request.Request(
+                f"{GLOBALPING_API}/{measurement_id}",
+                headers={"User-Agent": "shadowrocket-auto-cn-prescreen/1.0"})
+            with urllib.request.urlopen(request, timeout=15) as response:
+                payload = json.loads(response.read().decode("utf-8"))
+        except Exception:
+            return None
+        if payload.get("status") == "finished":
+            return gp_tcp_verdict(payload)
+        time.sleep(3)
+    return None
+
+
+def cn_prescreen_asia(uris, create=None, poll=None) -> tuple[list, dict]:
+    """亚洲候选的大陆可达性预筛（2026-12-08 用户拍板）：返回
+    (保留名单, 统计)。
+
+    按 (host, port) 端点去重后逐个向 Globalping 下测量；全部大
+    陆探针都握不上手的端点整组淘汰——这类节点欧美 runner 测得
+    再通，国内用户也连不上。接口异常/超时/超预算一律按未知保
+    留：预筛只淘汰能确认的，绝不因第三方接口故障误杀整批。
+    单轮最多查 CN_PRESCREEN_MAX_ENDPOINTS 个端点（免费额度
+    250 次/小时，2 探针 × 60 端点 = 120 次，留足余量）；超出
+    的端点不查、直接保留。CN_PRESCREEN=0 可关闭整道预筛。
+    """
+    create = create or _globalping_create
+    poll = poll or _globalping_poll
+    by_endpoint: dict[tuple, list] = {}
+    for uri in uris:
+        _, host, port = get_endpoint(uri)
+        if host and port:
+            by_endpoint.setdefault((host, port), []).append(uri)
+    endpoints = list(by_endpoint)[:CN_PRESCREEN_MAX_ENDPOINTS]
+    pending: dict[tuple, str] = {}
+    for host, port in endpoints:
+        try:
+            measurement_id = create(host, port)
+        except Exception:
+            measurement_id = None
+        if measurement_id:
+            pending[(host, port)] = measurement_id
+    deadline = time.monotonic() + CN_PRESCREEN_BUDGET_SECONDS
+    verdicts = {endpoint: poll(mid, deadline) for endpoint, mid in pending.items()}
+    dropped_endpoints = {ep for ep, verdict in verdicts.items() if verdict is False}
+    kept = []
+    for uri in uris:
+        _, host, port = get_endpoint(uri)
+        if (host, port) not in dropped_endpoints:
+            kept.append(uri)
+    stats = {
+        "endpoints": len(endpoints),
+        "checked": sum(1 for verdict in verdicts.values() if verdict is not None),
+        "unknown": sum(1 for verdict in verdicts.values() if verdict is None),
+        "unreachable_endpoints": len(dropped_endpoints),
+        "dropped_nodes": len(uris) - len(kept),
+    }
+    return kept, stats
+
+
 def build_asia_funnel(speed_results, asia_uris, region_by_uri=None):
     """亚洲测速通道的漏斗统计：短名单里的亚洲节点在测速环节的
     通过/失败分布。此前报告只有全局计数，亚洲节点具体死在哪种
@@ -2553,6 +2657,28 @@ def main():
                              discovered=discovered_state, discovery_stats=discovery_stats)
         raise RuntimeError("sing-box binary unavailable; refusing to publish a latency-only ranking")
 
+    # 大陆可达性预筛（2026-12-08 用户拍板，与亚洲通道换大陆下载
+    # 目标同轮上线）：亚洲候选先由 Globalping 的大陆探针确认服务
+    # 器端口从国内可达；不可达的整组跳过本轮测速——欧美 runner
+    # 测得再通，国内用户连不上也是白搭。asia_uris 随之收缩，漏
+    # 斗与分阶段统计都按预筛后的口径走；预筛阶段快照存
+    # prescreen_stage，写 asia_stages 时排在 speed_ok 之前。
+    prescreen_stage = None
+    if os.environ.get("CN_PRESCREEN", "1") != "0" and asia_uris:
+        kept_asia, prescreen_stats = cn_prescreen_asia(sorted(asia_uris))
+        dropped_uris = set(asia_uris) - set(kept_asia)
+        stats["cn_prescreen"] = prescreen_stats
+        if dropped_uris:
+            tcp_shortlist = [u for u in tcp_shortlist if u not in dropped_uris]
+            speed_shortlist = tcp_shortlist + udp_shortlist
+            asia_uris = set(kept_asia)
+        prescreen_stage = asia_stage_breakdown(
+            [(uri, {}) for uri in kept_asia], history)
+        print(f"大陆可达性预筛：端点 {prescreen_stats['endpoints']} 个，"
+              f"确认不可达 {prescreen_stats['unreachable_endpoints']} 个端点 / "
+              f"{prescreen_stats['dropped_nodes']} 个节点跳过本轮"
+              f"（未知 {prescreen_stats['unknown']} 个按保留处理）")
+
     print(f"开始真实代理隧道下载测速：TCP {len(tcp_shortlist)} 个，UDP {len(udp_shortlist)} 个")
     # limit 显式放行整份短名单：rank_by_speed 的默认上限 200 且带协
     # 议均衡重排，TCP 200 + UDP 40 的名单会被它砍掉尾部并打乱配额
@@ -2646,8 +2772,10 @@ def main():
                 entry["r"] = region
     # 亚洲分阶段统计（asia_stages）：每道工序后记一份分地区计数，
     # 定位测速通过的亚洲节点到底死在哪一关（2026-12-07 用户批准）。
-    stats["asia_stages"] = {
-        "speed_ok": asia_stage_breakdown(successful_speed_nodes, history)}
+    stats["asia_stages"] = {}
+    if prescreen_stage is not None:
+        stats["asia_stages"]["after_cn_prescreen"] = prescreen_stage
+    stats["asia_stages"]["speed_ok"] = asia_stage_breakdown(successful_speed_nodes, history)
     # 订阅排序：CF 前置优先，深圳实测认证网段靠前，再按档位、同档
     # 内老兵靠前、再按出口
     # 类型（住宅>移动>未测>机场>代理——深圳实测住宅出口最耐活，出口
