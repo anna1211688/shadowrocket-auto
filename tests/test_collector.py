@@ -943,6 +943,60 @@ class FieldEvidenceShapingTests(unittest.TestCase):
         self.assertTrue(any(u.startswith("ss://") for u, _ in kept))
 
 
+class CnPrescreenTests(unittest.TestCase):
+    """大陆可达性预筛（2026-12-08）：Globalping 判据与淘汰口径。"""
+
+    def _payload(self, tcp_values):
+        return {"status": "finished", "results": [
+            {"probe": {"location": {"country": "CN"}},
+             "result": {"status": "failed" if tcp is None else "finished",
+                        "timings": {"tcp": tcp}}}
+            for tcp in tcp_values]}
+
+    def test_tcp_timing_means_reachable_even_if_http_failed(self):
+        # 实测标定：对 Xray 端口发明文 HTTP，HTTP 层失败但 tcp 有
+        # 数值 = 大陆可达（本夹具第一份即该形态）。
+        self.assertTrue(collector.gp_tcp_verdict(self._payload([127, None])))
+        self.assertTrue(collector.gp_tcp_verdict(self._payload([None, 88])))
+
+    def test_all_probes_no_tcp_means_unreachable(self):
+        self.assertFalse(collector.gp_tcp_verdict(self._payload([None, None])))
+
+    def test_no_results_is_unknown(self):
+        self.assertIsNone(collector.gp_tcp_verdict({"status": "finished", "results": []}))
+        self.assertIsNone(collector.gp_tcp_verdict({}))
+
+    def test_prescreen_drops_only_confirmed_unreachable(self):
+        asia = [
+            "vless://12345678-1234-1234-1234-123456789012@203.0.113.1:443?security=tls#jp-a",
+            "vless://12345678-1234-1234-1234-123456789012@203.0.113.1:8443?security=tls#jp-b-same-host-other-port",
+            "trojan://pw@203.0.113.2:443#kr-a",
+            "trojan://pw@198.51.100.9:443#hk-a",
+        ]
+        verdicts = {("203.0.113.1", 443): False,   # 确认不可达 → 淘汰
+                    ("203.0.113.1", 8443): True,    # 可达 → 留
+                    ("203.0.113.2", 443): None}     # 未知 → 留
+        # 198.51.100.9 的 create 抛错（接口异常）→ 无测量 → 留
+
+        def fake_create(host, port):
+            if host == "198.51.100.9":
+                raise RuntimeError("api down")
+            return f"m-{host}-{port}"
+
+        def fake_poll(mid, deadline):
+            host, port = mid[2:].rsplit("-", 1)
+            return verdicts[(host, int(port))]
+
+        kept, stats = collector.cn_prescreen_asia(
+            asia, create=fake_create, poll=fake_poll)
+        self.assertEqual(kept, asia[1:])
+        self.assertEqual(stats["endpoints"], 4)
+        self.assertEqual(stats["checked"], 2)
+        self.assertEqual(stats["unknown"], 1)
+        self.assertEqual(stats["unreachable_endpoints"], 1)
+        self.assertEqual(stats["dropped_nodes"], 1)
+
+
 class WsTransportTests(unittest.TestCase):
     """WS 传输排除（2026-12-08 用户拍板，只恢复这一条）。"""
 

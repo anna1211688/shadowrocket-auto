@@ -38,6 +38,12 @@ SPEED_TEST_TIMEOUT = 12
 # 预算，杜绝滴流节点把整轮测速拖死（审查整改，2026-11-21）。
 NODE_TEST_DEADLINE_SECONDS = 45
 DOWNLOAD_URL = f"https://speed.cloudflare.com/__down?bytes={SPEED_TEST_BYTES}"
+# 亚洲通道的下载目标（2026-12-08 用户拍板）：大陆托管文件
+# （npmmirror 是阿里 CDN 上的 Node 官方镜像，版本钉死不会下线；
+# 测速代码每样本只读 SPEED_TEST_BYTES 就收尾，文件大小无所谓）。
+# 亚洲节点出口回大陆是强项、到 Cloudflare 反而可能绕路或被限，
+# 换成大陆目标测的才是用户实际使用方向（节点出口→大陆）。
+CN_DOWNLOAD_URL = "https://npmmirror.com/mirrors/node/v20.18.0/node-v20.18.0-linux-x64.tar.xz"
 
 
 class UnsupportedNode(ValueError):
@@ -404,7 +410,8 @@ def _probe_egress_ip(opener) -> str | None:
     return None
 
 
-def measure_node(uri, binary, deadline_seconds=NODE_TEST_DEADLINE_SECONDS):
+def measure_node(uri, binary, deadline_seconds=NODE_TEST_DEADLINE_SECONDS,
+                 download_url=DOWNLOAD_URL):
     """测一个节点：DNS 校验过的地址逐个尝试，直到连通或用完。
 
     每个节点有绝对截止（默认 NODE_TEST_DEADLINE_SECONDS）：单次
@@ -443,7 +450,8 @@ def measure_node(uri, binary, deadline_seconds=NODE_TEST_DEADLINE_SECONDS):
                     "reason": "node_deadline_exceeded"}
         attempt_outbound = dict(outbound)
         attempt_outbound["server"] = ip
-        result = _attempt_download(uri, attempt_outbound, binary, started, deadline)
+        result = _attempt_download(uri, attempt_outbound, binary, started, deadline,
+                                   download_url=download_url)
         if result.get("status") == "ok":
             return result
         last_result = result
@@ -453,7 +461,7 @@ def measure_node(uri, binary, deadline_seconds=NODE_TEST_DEADLINE_SECONDS):
     return last_result
 
 
-def _attempt_download(uri, outbound, binary, started, deadline):
+def _attempt_download(uri, outbound, binary, started, deadline, download_url=DOWNLOAD_URL):
     process = None
     stage = "config_check"
     try:
@@ -520,7 +528,7 @@ def _attempt_download(uri, outbound, binary, started, deadline):
                         return {"status": "download_failed", "stage": "node_deadline",
                                 "reason": "node_deadline_exceeded"}
                     request = urllib.request.Request(
-                        DOWNLOAD_URL,
+                        download_url,
                         headers={"User-Agent": "shadowrocket-auto-speedtest/1.0", "Cache-Control": "no-cache"},
                     )
                     sample_start = time.monotonic()
@@ -663,7 +671,11 @@ def rank_by_speed(nodes, binary, limit=SPEED_TEST_LIMIT, workers=SPEED_TEST_WORK
     extended_deadline_uris 里的节点（亚洲独立测速通道）用
     extended_deadline_seconds 作为单节点截止，并在协议均衡后被
     稳定地提到队首先测——整轮预算耗尽时先饿到的是普通通道尾部，
-    不是保留通道。
+    不是保留通道。亚洲通道的下载目标同时换成大陆托管文件
+    （CN_DOWNLOAD_URL，2026-12-08 用户拍板）：测的是节点出口→
+    大陆方向，与用户的实际使用方向一致；其余节点仍从
+    Cloudflare 下载。两组 Mbps 口径不同只影响粗排，发布分桶
+    （亚洲独立席位）不跨组比速度。
     """
     shortlist, results = _balanced_speed_shortlist(nodes, limit)
     results = list(results)
@@ -675,10 +687,14 @@ def rank_by_speed(nodes, binary, limit=SPEED_TEST_LIMIT, workers=SPEED_TEST_WORK
         in_flight = {}
 
         def submit(uri):
-            seconds = (extended_deadline_seconds if uri in extended_deadline_uris
-                       else NODE_TEST_DEADLINE_SECONDS)
-            in_flight[pool.submit(measure_node, uri, binary,
-                                   deadline_seconds=seconds)] = uri
+            if uri in extended_deadline_uris:
+                future = pool.submit(measure_node, uri, binary,
+                                     deadline_seconds=extended_deadline_seconds,
+                                     download_url=CN_DOWNLOAD_URL)
+            else:
+                future = pool.submit(measure_node, uri, binary,
+                                     deadline_seconds=NODE_TEST_DEADLINE_SECONDS)
+            in_flight[future] = uri
 
         while queue and len(in_flight) < max(1, workers) and time.monotonic() < deadline:
             submit(queue.pop(0))
@@ -711,10 +727,14 @@ def rank_by_speed(nodes, binary, limit=SPEED_TEST_LIMIT, workers=SPEED_TEST_WORK
             in_flight = {}
 
             def submit_retry(uri):
-                seconds = (extended_deadline_seconds if uri in extended_deadline_uris
-                           else NODE_TEST_DEADLINE_SECONDS)
-                in_flight[pool.submit(measure_node, uri, binary,
-                                       deadline_seconds=seconds)] = uri
+                if uri in extended_deadline_uris:
+                    future = pool.submit(measure_node, uri, binary,
+                                         deadline_seconds=extended_deadline_seconds,
+                                         download_url=CN_DOWNLOAD_URL)
+                else:
+                    future = pool.submit(measure_node, uri, binary,
+                                         deadline_seconds=NODE_TEST_DEADLINE_SECONDS)
+                in_flight[future] = uri
 
             while retry_queue and len(in_flight) < max(1, workers) and time.monotonic() < deadline:
                 submit_retry(retry_queue.pop(0))
