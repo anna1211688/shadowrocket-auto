@@ -3,7 +3,6 @@
 Only explicitly supported share-link forms are tested. Unsupported formats are
 reported as skipped; they are never treated as successful or assigned fake Mbps.
 """
-import base64
 import ipaddress
 import json
 import os
@@ -173,10 +172,11 @@ def build_outbound(uri):
         if parsed.password is not None:
             decoded = urllib.parse.unquote(userinfo) + ":" + urllib.parse.unquote(parsed.password)
         else:
-            try:
-                decoded = base64.urlsafe_b64decode(userinfo + "=" * (-len(userinfo) % 4)).decode()
-            except Exception:
-                decoded = urllib.parse.unquote(userinfo)
+            # 收敛到 uri_parse.decode_base64（审查整改，2026-12-08）：
+            # 它失败返回空串，`or` 后落到原有的 raw userinfo 兜底，
+            # 语义与旧 try/except 一致；差别是它严格校验字母表，
+            # 混杂非法字符的畸形 userinfo 不再被宽容解码蒙混。
+            decoded = collector.decode_base64(userinfo) or urllib.parse.unquote(userinfo)
         if ":" not in decoded:
             raise UnsupportedNode("Shadowsocks method/password missing")
         method, password = decoded.split(":", 1)
@@ -301,11 +301,10 @@ def build_outbound(uri):
         auth_secret = urllib.parse.unquote(parsed.password) if parsed.password else None
         if auth_secret is None and auth_user:
             # 米贝等分享把 user:pass 整体 base64 后放进 userinfo；
-            # 解不出冒号分隔的凭据时按原样当用户名用。
-            try:
-                decoded = base64.urlsafe_b64decode(auth_user + "=" * (-len(auth_user) % 4)).decode()
-            except Exception:
-                decoded = ""
+            # 解不出冒号分隔的凭据时按原样当用户名用。解码收敛到
+            # uri_parse.decode_base64（失败返回空串，与旧 except
+            # 分支的 decoded="" 语义一致，审查整改 2026-12-08）。
+            decoded = collector.decode_base64(auth_user)
             if ":" in decoded:
                 auth_user, _, auth_secret = decoded.partition(":")
         if auth_user:
@@ -682,6 +681,16 @@ def rank_by_speed(nodes, binary, limit=SPEED_TEST_LIMIT, workers=SPEED_TEST_WORK
     if extended_deadline_uris:
         shortlist.sort(key=lambda uri: uri not in extended_deadline_uris)
     deadline = time.monotonic() + SPEED_TEST_TOTAL_SECONDS
+
+    def wait_batch(in_flight):
+        """等任一在测节点完成；总预算耗尽且无一完成时返回 None，
+        调用方把剩余在测节点记 skipped_budget 收尾。wait 不带超
+        时曾可被单个意外阻塞的 worker 无限挂住整轮——单节点路径
+        虽都有截止兜底，调度层自己也该有界（审查整改，2026-12-08）。"""
+        done, _ = wait(in_flight, return_when=FIRST_COMPLETED,
+                       timeout=max(0.0, deadline - time.monotonic()))
+        return done or None
+
     queue = list(shortlist)
     with ThreadPoolExecutor(max_workers=max(1, workers)) as pool:
         in_flight = {}
@@ -699,7 +708,13 @@ def rank_by_speed(nodes, binary, limit=SPEED_TEST_LIMIT, workers=SPEED_TEST_WORK
         while queue and len(in_flight) < max(1, workers) and time.monotonic() < deadline:
             submit(queue.pop(0))
         while in_flight:
-            done, _ = wait(in_flight, return_when=FIRST_COMPLETED)
+            done = wait_batch(in_flight)
+            if done is None:
+                for future, uri in list(in_flight.items()):
+                    future.cancel()
+                    results.append((uri, {"status": "skipped_budget", "stage": "scheduler", "reason": "round_budget_exhausted"}))
+                in_flight.clear()
+                break
             for future in done:
                 uri = in_flight.pop(future)
                 try:
@@ -739,7 +754,14 @@ def rank_by_speed(nodes, binary, limit=SPEED_TEST_LIMIT, workers=SPEED_TEST_WORK
             while retry_queue and len(in_flight) < max(1, workers) and time.monotonic() < deadline:
                 submit_retry(retry_queue.pop(0))
             while in_flight:
-                done, _ = wait(in_flight, return_when=FIRST_COMPLETED)
+                done = wait_batch(in_flight)
+                if done is None:
+                    # 预算耗尽：在测的复测按「没轮到复测」处理，
+                    # 保留首测结果、不打 attempts 标记。
+                    for future in in_flight:
+                        future.cancel()
+                    in_flight.clear()
+                    break
                 for future in done:
                     uri = in_flight.pop(future)
                     try:
