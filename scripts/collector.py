@@ -2542,6 +2542,13 @@ def main():
         1 for _, result in speed_results if result.get("status") != "unsupported"
     )
     stats["proxy_speed_ok"] = len(successful_speed_nodes)
+    # 连不上复核重试（2026-12-08）：复测条数与挽回条数。挽回率
+    # 连看几轮若接近零，说明 proxy_connect_failed 基本是真死，
+    # 这道复核就只是白花预算——到时再议去留。
+    stats["speed_retry"] = {
+        "retried": sum(1 for _, result in speed_results if result.get("attempts") == 2),
+        "recovered": sum(1 for _, result in speed_results if result.get("retry_recovered")),
+    }
     stats["udp_speed_verified"] = sum(
         1 for uri, result in successful_speed_nodes
         if get_endpoint(uri)[0] in ("hysteria", "hysteria2", "hy2", "tuic")

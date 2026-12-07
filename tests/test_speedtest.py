@@ -204,6 +204,46 @@ class ParallelRankTests(unittest.TestCase):
         self.assertEqual(len(results), 3)
         self.assertEqual(len(successful), 3)
 
+    def test_rank_by_speed_retries_proxy_connect_failed_once(self):
+        # 连不上复核重试（2026-12-08）：首测 proxy_connect_failed 复测
+        # 一次；复测成功以新结果为准并标记 retry_recovered/attempts=2；
+        # 两次都连不上则保留复测结果、恰好测两次。
+        flaky = "ss://YWVzLTEyOC1nY206dGVzdHBhc3M=@203.0.113.1:8388#flaky"
+        dead = "ss://YWVzLTEyOC1nY206dGVzdHBhc3M=@203.0.113.2:8388#dead"
+        counts = {}
+
+        def fake_measure(uri, binary, deadline_seconds=None):
+            counts[uri] = counts.get(uri, 0) + 1
+            if uri == flaky and counts[uri] == 2:
+                return {"status": "ok", "stage": "complete",
+                        "download_mbps": 5.0, "samples_mbps": [5.0]}
+            return {"status": "proxy_connect_failed", "stage": "proxy_connect"}
+
+        with unittest.mock.patch.object(speedtest, "measure_node", fake_measure):
+            successful, results = speedtest.rank_by_speed([flaky, dead], "sing-box", workers=2)
+        self.assertEqual(counts, {flaky: 2, dead: 2})
+        by_uri = dict(results)
+        self.assertEqual(by_uri[flaky]["status"], "ok")
+        self.assertEqual(by_uri[flaky]["attempts"], 2)
+        self.assertTrue(by_uri[flaky]["retry_recovered"])
+        self.assertEqual(by_uri[dead]["status"], "proxy_connect_failed")
+        self.assertEqual(by_uri[dead]["attempts"], 2)
+        self.assertNotIn("retry_recovered", by_uri[dead])
+        self.assertEqual([uri for uri, _ in successful], [flaky])
+
+    def test_rank_by_speed_does_not_retry_other_failures(self):
+        node = "ss://YWVzLTEyOC1nY206dGVzdHBhc3M=@203.0.113.3:8388#slow"
+        calls = []
+
+        def fake_measure(uri, binary, deadline_seconds=None):
+            calls.append(uri)
+            return {"status": "download_read_failed", "stage": "download"}
+
+        with unittest.mock.patch.object(speedtest, "measure_node", fake_measure):
+            _, results = speedtest.rank_by_speed([node], "sing-box", workers=1)
+        self.assertEqual(calls, [node])
+        self.assertNotIn("attempts", dict(results)[node])
+
     def test_rank_by_speed_extends_deadline_and_prioritises_marked_nodes(self):
         # 亚洲独立测速通道（2026-12-07）：被标记的节点必须先测、
         # 且拿到放宽后的单节点截止；未标记节点维持默认 45 秒。
