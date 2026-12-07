@@ -16,7 +16,23 @@ SENSITIVE_PATTERNS = {
     "aws_key": re.compile(r"AKIA[0-9A-Z]{16}"),
     "private_key": re.compile(r"BEGIN [A-Z ]*PRIVATE KEY"),
     "url_userinfo": re.compile(r"https?://[^/\s:@]+:[^/@\s]+@", re.IGNORECASE),
+    # 查询串凭据模式（?token= / &secret=）暂不在此：已提交报告
+    # 里还有历史遗留的带 secret= 条目，要等 collector 的写入前
+    # 剥离（sanitize_public_url）跑过一轮、报告洗干净后再加，
+    # 否则守卫会先把存量报告判死。加模式时与 sanitize 的参数
+    # 名集合保持一致。
 }
+
+
+def find_sensitive_content(text: str) -> list[str]:
+    """返回文本命中的敏感模式名（去重保序）；干净文本返回空列表。
+
+    敏感扫描的唯一实现（审查整改，2026-12-08）：collector 里曾
+    有一份几乎逐字相同且已漂移的副本（proxy_uri 缺 IGNORECASE），
+    生产链无人调用、只有测试在用，已删除并统一到这里。
+    """
+    return [name for name, pattern in SENSITIVE_PATTERNS.items()
+            if pattern.search(text)]
 
 
 def _read_regular_file(path: Path, max_bytes: int) -> str:

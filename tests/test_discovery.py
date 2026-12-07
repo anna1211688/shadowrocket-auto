@@ -167,6 +167,24 @@ class FetchGuardTests(unittest.TestCase):
         ):
             self.assertEqual(discovery._get_json("https://api.github.com/x"), {"a": 1})
 
+    def test_slow_drip_stops_at_deadline(self):
+        # 审查整改（2026-12-08）：读体逐块复查 deadline，慢滴漏
+        # 不能把单个请求拖过整轮发现预算（此前只在发请求前查）。
+        import time as _time
+
+        class _DripResp(_FakeResp):
+            def iter_content(self, chunk_size=16384):
+                yield b"a"
+                _time.sleep(0.3)
+                yield b"b"
+
+        deadline = _time.monotonic() + 0.05
+        with unittest.mock.patch.object(
+            discovery.requests, "get", return_value=_DripResp()
+        ):
+            self.assertIsNone(
+                discovery._fetch_bytes("https://t.me/s/x", None, deadline))
+
     def test_oversized_text_is_truncated_not_dropped(self):
         big = b"y" * (discovery.MAX_TEXT_BYTES + 100)
         with unittest.mock.patch.object(
