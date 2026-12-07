@@ -1674,38 +1674,6 @@ MAX_PER_NETWORK = 3
 MAX_PER_NETWORK_PRIORITY = 8
 
 
-def shenzhen_publishable(line: str) -> bool:
-    """深圳实测白名单（2026-11-21 晚实测后收紧，仅作用于订阅发布）。
-
-    当晚订阅 70 个只有 14 个能用。实测能活的只有：SS 裸协议、
-    Hysteria2、SOCKS5、VLESS Vision 直连、VLESS GRPC；WebSocket
-    传输全灭（第三次验证）、Trojan 全灭、其余类型未证明能活。故发
-    布只放行这五类，WS 传输不分协议一律排除。采集、测速与历史积
-    累不受影响——其他类型继续攒数据，实测口径变了随时放回来。
-    """
-    protocol = get_protocol(line)
-    try:
-        query = urllib.parse.parse_qs(urllib.parse.urlsplit(line).query)
-    except ValueError:
-        query = {}
-
-    def q(key: str) -> str:
-        values = query.get(key)
-        return values[0].lower() if values else ""
-
-    # WS 排除优先于白名单（不分协议）。
-    if q("type") in ("ws", "websocket"):
-        return False
-    if protocol in ("ss", "hysteria2", "hy2", "socks5", "socks"):
-        return True
-    if protocol == "vless":
-        if "vision" in q("flow"):
-            return True
-        if q("type") == "grpc":
-            return True
-    return False
-
-
 def dedupe_for_subscription(nodes: list[tuple], priority_keys: set | None = None) -> tuple[list[tuple], int]:
     """多样性闸门：同一服务最多留 MAX_PER_SERVICE 个入口，同一网段
     最多留 MAX_PER_NETWORK 个节点。输入须已按期望顺序排好。
@@ -2665,24 +2633,25 @@ def main():
     stats["asia_stages"]["after_diversity_caps"] = asia_stage_breakdown(ranked_nodes, history)
     if dropped_concentrated:
         print(f"多样性闸门：丢弃同服务/同网段超额节点 {dropped_concentrated} 个，保留 {len(ranked_nodes)} 个分散节点")
-    # 深圳实测白名单：只作用于发布选择，采集/测速/历史照常积累。
-    before_whitelist = len(ranked_nodes)
-    ranked_nodes = [(uri, result) for uri, result in ranked_nodes if shenzhen_publishable(uri)]
-    stats["shenzhen_filtered"] = before_whitelist - len(ranked_nodes)
+    # 深圳实测白名单已于 2026-12-07 移除（用户拍板「去掉看看」）：
+    # 2026-11-21 的协议口径（仅 SS/HY2/SOCKS5/VLESS Vision/gRPC
+    # 可发布、WS/Trojan 全禁）沿用两周后，已是亚洲节点的主要流失
+    # 关口之一（23:00 轮单关滤掉 17 个）。移除后全部协议类型可
+    # 发布，效果由 asia_stages 与订阅实数逐轮对照；shenzhen_filtered
+    # 保留记 0 以便与历史轮次对齐，口径需要恢复时按 git 历史还原
+    # shenzhen_publishable。认证网段优先（field_verified）不受影响。
+    stats["shenzhen_filtered"] = 0
     stats["asia_stages"]["after_shenzhen_filter"] = asia_stage_breakdown(ranked_nodes, history)
-    if stats["shenzhen_filtered"]:
-        print(f"深圳实测白名单：滤除未实测验证类型 {stats['shenzhen_filtered']} 个，保留 {len(ranked_nodes)} 个")
     # 发布位扩容（PUBLISH_LIST_TARGET）：多样性闸门刷掉的节点已
-    # 通过测速，只是同服务/同网段超额——白名单过滤后若名单不足
-    # 目标，把这批节点按原排序补回候选池（仍须过白名单口径），
-    # 随后的整形按合并名单全局计探索位，最终由发布位配额分配
-    # 收口到目标长度。补回的节点排在闸门保留者之后，名单前段的
-    # 多样性不变。
+    # 通过测速，只是同服务/同网段超额——名单不足目标时把这批节
+    # 点按原排序补回候选池，随后的整形按合并名单全局计探索位，
+    # 最终由发布位配额分配收口到目标长度。补回的节点排在闸门保
+    # 留者之后，名单前段的多样性不变。
     backfill = []
     if len(ranked_nodes) < PUBLISH_LIST_TARGET:
         kept_uris = {uri for uri, _ in ranked_nodes}
         backfill = [item for item in pre_dedupe_nodes
-                    if item[0] not in kept_uris and shenzhen_publishable(item[0])]
+                    if item[0] not in kept_uris]
         ranked_nodes = ranked_nodes + backfill
     stats["publish_backfill"] = {"pool": len(backfill), "appended": len(backfill)}
     stats["asia_stages"]["after_backfill"] = asia_stage_breakdown(ranked_nodes, history)
