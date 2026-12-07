@@ -860,6 +860,19 @@ ASIA_PUBLISH_QUOTA = 5
 # 45 秒绝对截止；亚洲短名单节点单独放宽到 75 秒，其余节点不变。
 # 整轮总预算（SPEED_TEST_TOTAL_SECONDS）不扩大。
 ASIA_SPEED_DEADLINE_SECONDS = 75
+# 分地区测速通道（2026-12-07 用户指定港/日/韩三条通道）：亚洲
+# 通道内给港/韩/日分别保留优先额，分配顺序按稀缺度港 → 韩 →
+# 日——港韩候选池小，若按池子大小或到达顺序分配，会被日本的大
+# 池子挤掉。配额是优先保底额不是上限：通道有余量时，其余亚洲
+# 候选（含超额的日本、以及台/新）按实测优先补满 ASIA_TCP_QUOTA。
+ASIA_REGION_QUOTAS = {"HK": 25, "KR": 15, "JP": 30}
+# 发布位（2026-12-07 用户拍板）：实际发布数长期被多样性闸门压
+# 在约 20 个（上限 MAX_NODES=150 从不是瓶颈），用户要求扩到
+# 30。做法：多样性闸门刷掉的节点（已过测速）在深圳白名单过滤
+# 后按原排序补回候选池，整形按合并名单全局计探索位，发布级
+# 亚洲保底之后按 PUBLISH_LIST_TARGET 截断——30 就是发布名单
+# 的目标长度，供给不足时自然少于 30。
+PUBLISH_LIST_TARGET = 30
 # 最近一轮亚洲保底的诊断计数（select_speed_shortlist 写入，main
 # 读进报告 stats，便于从外部核查保底到底看见了多少候选）。
 ASIA_FLOOR_DEBUG: dict = {}
@@ -952,7 +965,8 @@ def apply_field_evidence_shaping(ranked_nodes, field_networks=None):
     return kept, stats
 
 
-def apply_asia_publish_floor(kept, dropped, history, field_networks=None):
+def apply_asia_publish_floor(kept, dropped, history, field_networks=None,
+                             list_limit=MAX_NODES):
     """发布级亚洲保底：整形之后给发布名单保底 ASIA_PUBLISH_QUOTA
     个亚洲名额，返回 (名单, 统计)。
 
@@ -961,7 +975,7 @@ def apply_asia_publish_floor(kept, dropped, history, field_networks=None):
     的探索位结论也不推翻，只在上限内捞回。地区判定与短名单保底
     同口径：实测优先（本轮 egress_region 或历史 r 字段），备注
     推测（infer_region）兜底，实测候选排在标注候选之前。名单未
-    满 MAX_NODES 时直接补入；已满时从尾部换出非亚洲条目，换出
+    满 list_limit 时直接补入；已满时从尾部换出非亚洲条目，换出
     保护只留实测认证网段（与短名单保底 B 方案同口径：老兵不豁
     免，否则名单被老兵饱和时保底永远 added=0）。
     """
@@ -997,7 +1011,7 @@ def apply_asia_publish_floor(kept, dropped, history, field_networks=None):
     need = min(ASIA_PUBLISH_QUOTA - asia_in, len(candidates))
     if need <= 0:
         return kept, stats
-    if len(kept) + need <= MAX_NODES:
+    if len(kept) + need <= list_limit:
         stats["added"] = need
         return list(kept) + candidates[:need], stats
     protected = {uri for uri, _ in kept
@@ -1005,7 +1019,7 @@ def apply_asia_publish_floor(kept, dropped, history, field_networks=None):
     stats["protected"] = len(protected)
     keep = []
     dropped_count = 0
-    excess = len(kept) + need - MAX_NODES
+    excess = len(kept) + need - list_limit
     for item in reversed(kept):
         if (dropped_count < excess and item[0] not in protected
                 and region_of(item)[0] not in ASIA_REGIONS):
@@ -1013,7 +1027,7 @@ def apply_asia_publish_floor(kept, dropped, history, field_networks=None):
             continue
         keep.append(item)
     keep.reverse()
-    room = MAX_NODES - len(keep)
+    room = list_limit - len(keep)
     stats["added"] = min(need, room)
     stats["dropped"] = dropped_count
     return keep + candidates[:stats["added"]], stats
@@ -1468,13 +1482,36 @@ def select_speed_shortlist(alive: list[tuple], udp_candidates: list[str], seed: 
         labelled = [e[0] for e in alive
                     if e[0] not in in_list and e[0] not in measured_set
                     and infer_region(e[0]) in ASIA_REGIONS]
-        candidates = measured + labelled
-        need = min(ASIA_TCP_QUOTA - asia_in, len(candidates))
+        # 分地区通道（ASIA_REGION_QUOTAS）：候选先按地区分桶（桶内
+        # 实测在前、标注在后），按港 → 韩 → 日顺序分配优先额；
+        # 余量再由全部剩余亚洲候选（实测优先）补满。by_region_added
+        # 记优先额阶段各地区分到多少，overflow_added 记补满数。
+        by_region: dict[str, list[str]] = {}
+        for line in measured + labelled:
+            region = (history.get(history_key(line)) or {}).get("r") \
+                or infer_region(line)
+            by_region.setdefault(region, []).append(line)
+        need = min(ASIA_TCP_QUOTA - asia_in, len(measured) + len(labelled))
+        picked: list[str] = []
+        by_region_added: dict[str, int] = {}
+        remaining = need
+        for region, quota in ASIA_REGION_QUOTAS.items():
+            take = min(quota, len(by_region.get(region, [])), remaining)
+            if take:
+                picked.extend(by_region[region][:take])
+                by_region_added[region] = take
+                remaining -= take
+        picked_set = set(picked)
+        overflow = [line for line in measured + labelled
+                    if line not in picked_set]
+        candidates = picked + overflow[:remaining]
         ASIA_FLOOR_DEBUG.update({
             "asia_before": asia_in,
             "candidates_measured": len(measured),
             "candidates_labelled": len(labelled),
             "added": 0,
+            "by_region_added": by_region_added,
+            "overflow_added": len(candidates) - len(picked),
         })
         if need > 0:
             if len(tcp_shortlist) + need <= SPEED_TCP_LIMIT:
@@ -1516,7 +1553,7 @@ def select_speed_shortlist(alive: list[tuple], udp_candidates: list[str], seed: 
     return tcp_shortlist, udp_shortlist
 
 
-def build_asia_funnel(speed_results, asia_uris):
+def build_asia_funnel(speed_results, asia_uris, region_by_uri=None):
     """亚洲测速通道的漏斗统计：短名单里的亚洲节点在测速环节的
     通过/失败分布。此前报告只有全局计数，亚洲节点具体死在哪种
     失败上无从核查——2026-12-07 诊断订阅里亚洲只剩 1 个时，报告
@@ -1524,15 +1561,23 @@ def build_asia_funnel(speed_results, asia_uris):
     skipped_budget 单列：那是整轮预算耗尽、根本没轮到测，不算
     节点失败。unsupported（本地预检不支持的链接形态）不计入
     tested，全局统计里已有。egress/published 两段由 main 在
-    后续阶段补进同一字典。"""
+    后续阶段补进同一字典。region_by_uri 给出时另附 by_region
+    分地区小计（分地区通道上线后要能看出港/日/韩各自的通过数）。"""
     funnel = {"shortlist": len(asia_uris), "tested": 0, "ok": 0,
               "skipped_budget": 0, "failed_by_status": {}}
+    by_region: dict[str, dict] = {}
     for uri, result in speed_results:
         if uri not in asia_uris:
             continue
         status = result.get("status")
         if status == "unsupported":
             continue
+        region = (region_by_uri or {}).get(uri)
+        if region:
+            bucket = by_region.setdefault(region, {"shortlist": 0, "ok": 0})
+            bucket["shortlist"] += 1
+            if status == "ok":
+                bucket["ok"] += 1
         if status == "skipped_budget":
             funnel["skipped_budget"] += 1
             continue
@@ -1542,6 +1587,8 @@ def build_asia_funnel(speed_results, asia_uris):
         else:
             failed = funnel["failed_by_status"]
             failed[status] = failed.get(status, 0) + 1
+    if region_by_uri is not None:
+        funnel["by_region"] = by_region
     return funnel
 
 
@@ -2472,6 +2519,7 @@ def main():
     veteran_picks = sum(1 for line in tcp_shortlist if is_veteran(history.get(history_key(line)), run_now))
     priority_picks = sum(1 for line in tcp_shortlist if history_key(line) in priority_keys)
     asia_uris = set()
+    asia_region_by_uri = {}
     for line in tcp_shortlist:
         region = (history.get(history_key(line)) or {}).get("r")
         if not region:
@@ -2479,6 +2527,7 @@ def main():
             region = inferred if inferred != "OTHER" else None
         if region in ASIA_REGIONS:
             asia_uris.add(line)
+            asia_region_by_uri[line] = region
     asia_picks = len(asia_uris)
     stats["asia_shortlist"] = asia_picks
     stats["asia_floor"] = dict(ASIA_FLOOR_DEBUG)
@@ -2520,7 +2569,8 @@ def main():
     )
     stats["udp_unverified"] = max(0, stats.get("udp_unverified", 0) - stats["udp_speed_verified"])
     stats["proxy_speed_failed_or_unsupported"] = len(speed_results) - len(successful_speed_nodes)
-    stats["asia_funnel"] = build_asia_funnel(speed_results, asia_uris)
+    stats["asia_funnel"] = build_asia_funnel(speed_results, asia_uris,
+                                             region_by_uri=asia_region_by_uri)
 
     # 出口 IP 质量检测：测速时经隧道实测到的出口 IP 在此批量分类
     # （数据中心/住宅/移动/已知代理出口＋出口国家）。原始出口 IP 只在
@@ -2594,6 +2644,7 @@ def main():
     ranked_nodes, dropped_dupes = dedupe_by_endpoint(successful_speed_nodes)
     if dropped_dupes:
         print(f"按服务器去重：丢弃同 host:端口 的重复节点 {dropped_dupes} 个，保留 {len(ranked_nodes)} 个独立节点")
+    pre_dedupe_nodes = ranked_nodes
     ranked_nodes, dropped_concentrated = dedupe_for_subscription(ranked_nodes, priority_keys=priority_keys)
     if dropped_concentrated:
         print(f"多样性闸门：丢弃同服务/同网段超额节点 {dropped_concentrated} 个，保留 {len(ranked_nodes)} 个分散节点")
@@ -2603,6 +2654,20 @@ def main():
     stats["shenzhen_filtered"] = before_whitelist - len(ranked_nodes)
     if stats["shenzhen_filtered"]:
         print(f"深圳实测白名单：滤除未实测验证类型 {stats['shenzhen_filtered']} 个，保留 {len(ranked_nodes)} 个")
+    # 发布位扩容（PUBLISH_LIST_TARGET）：多样性闸门刷掉的节点已
+    # 通过测速，只是同服务/同网段超额——白名单过滤后若名单不足
+    # 目标，把这批节点按原排序补回候选池（仍须过白名单口径），
+    # 随后的整形按合并名单全局计探索位，最终在保底前截断到目标
+    # 长度。补回的节点排在闸门保留者之后，名单前段的多样性不变。
+    backfill = []
+    if len(ranked_nodes) < PUBLISH_LIST_TARGET:
+        kept_uris = {uri for uri, _ in ranked_nodes}
+        backfill = [item for item in pre_dedupe_nodes
+                    if item[0] not in kept_uris and shenzhen_publishable(item[0])]
+        ranked_nodes = ranked_nodes + backfill
+    stats["publish_backfill"] = {"pool": len(backfill), "appended": len(backfill)}
+    if backfill:
+        print(f"发布位补位：多样性闸门刷掉的节点补回 {len(backfill)} 个，候选池 {len(ranked_nodes)} 个（目标 {PUBLISH_LIST_TARGET}）")
     # 大陆实测整形：Vision 出口门槛 + HY2 封顶（见整形函数的实测依据）。
     pre_shaping_nodes = ranked_nodes
     ranked_nodes, shaping_stats = apply_field_evidence_shaping(ranked_nodes, field_networks)
@@ -2611,12 +2676,16 @@ def main():
         print(f"大陆实测整形：未达标 Vision 超探索位滤除 {shaping_stats['vision_exploration_dropped']} 个、"
               f"HY2 超封顶滤除 {shaping_stats['hy2_capped']} 个、"
               f"未认证 SS 超探索位滤除 {shaping_stats['ss_exploration_dropped']} 个，保留 {len(ranked_nodes)} 个")
+    # 发布位截断：补位+整形后的名单按目标长度收口，截断部分不
+    # 进发布级保底的 kept——保底在 30 的盘子内换人（list_limit）。
+    ranked_nodes = ranked_nodes[:PUBLISH_LIST_TARGET]
     # 发布级亚洲保底（2026-12-06）：整形刷掉的亚洲节点在此捞回，
     # 候选池只限整形丢弃部分（白名单滤掉的不复活）。
     kept_uris = {uri for uri, _ in ranked_nodes}
     shaping_dropped = [item for item in pre_shaping_nodes if item[0] not in kept_uris]
     ranked_nodes, asia_publish_stats = apply_asia_publish_floor(
-        ranked_nodes, shaping_dropped, history, field_networks)
+        ranked_nodes, shaping_dropped, history, field_networks,
+        list_limit=PUBLISH_LIST_TARGET)
     stats["asia_publish_floor"] = asia_publish_stats
     if asia_publish_stats["added"]:
         print(f"发布级亚洲保底：整形后亚洲 {asia_publish_stats['asia_before']} 个，"

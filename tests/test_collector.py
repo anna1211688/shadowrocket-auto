@@ -448,6 +448,74 @@ class CnTierTests(unittest.TestCase):
         self.assertEqual(funnel["skipped_budget"], 1)
         self.assertEqual(funnel["failed_by_status"], {"download_failed": 2})
 
+    def test_asia_funnel_by_region(self):
+        asia = {"a1", "a2", "a3"}
+        results = [
+            ("a1", {"status": "ok"}),
+            ("a2", {"status": "download_failed"}),
+            ("a3", {"status": "ok"}),
+        ]
+        funnel = collector.build_asia_funnel(
+            results, asia,
+            region_by_uri={"a1": "JP", "a2": "HK", "a3": "JP"})
+        self.assertEqual(funnel["by_region"]["JP"], {"shortlist": 2, "ok": 2})
+        self.assertEqual(funnel["by_region"]["HK"], {"shortlist": 1, "ok": 0})
+
+    def test_shortlist_region_channels_protect_scarce_regions(self):
+        # 分地区通道（2026-12-07）：通道名额被压到 10 时，港/韩
+        # 通道先分配，日本的大池子不能把两条小通道挤掉——哪怕
+        # 日本候选在 alive 里排在最前面。
+        import datetime as dt
+        now = dt.datetime(2026, 12, 7, tzinfo=dt.timezone.utc)
+        ss_userinfo = base64.urlsafe_b64encode(b"aes-128-gcm:secret").decode().rstrip("=")
+        alive = []
+        plain = [f"ss://{ss_userinfo}@c{i}.example:8388" for i in range(250)]
+        for line in plain:
+            alive.append(self._entry(line, "ss"))
+        jp = [f"ss://{ss_userinfo}@jp{i}.example:8388#🇯🇵日本{i}" for i in range(50)]
+        hk = [f"ss://{ss_userinfo}@hk{i}.example:8388#🇭🇰香港{i}" for i in range(5)]
+        kr = [f"ss://{ss_userinfo}@kr{i}.example:8388#🇰🇷韩国{i}" for i in range(5)]
+        for line in jp + hk + kr:
+            alive.append(self._entry(line, "ss"))
+        # 优先键占满名单（与 evict 系列测试同构造），保证 asia_in=0、
+        # 亚洲候选全靠保底进入，断言只测保底本身。
+        priority_keys = {collector.history_key(line) for line in plain}
+        with unittest.mock.patch.object(collector, "ASIA_TCP_QUOTA", 10):
+            tcp, _ = collector.select_speed_shortlist(
+                alive, [], seed=1, history={}, now=now, priority_keys=priority_keys)
+        self.assertEqual(collector.ASIA_FLOOR_DEBUG["by_region_added"], {"HK": 5, "KR": 5})
+        self.assertEqual(collector.ASIA_FLOOR_DEBUG["overflow_added"], 0)
+        self.assertEqual(collector.ASIA_FLOOR_DEBUG["added"], 10)
+        for line in hk + kr:
+            self.assertIn(line, tcp)
+        for line in jp:
+            self.assertNotIn(line, tcp)
+
+    def test_shortlist_region_channels_fill_lane_with_overflow(self):
+        # 通道配额是保底不是上限：港 5/韩 5/日优先 30 分完后，
+        # 通道余量由剩余亚洲候选（这里是超额的日本）补满到 80。
+        import datetime as dt
+        now = dt.datetime(2026, 12, 7, tzinfo=dt.timezone.utc)
+        ss_userinfo = base64.urlsafe_b64encode(b"aes-128-gcm:secret").decode().rstrip("=")
+        alive = []
+        plain = [f"ss://{ss_userinfo}@c{i}.example:8388" for i in range(250)]
+        for line in plain:
+            alive.append(self._entry(line, "ss"))
+        jp = [f"ss://{ss_userinfo}@jp{i}.example:8388#🇯🇵日本{i}" for i in range(50)]
+        hk = [f"ss://{ss_userinfo}@hk{i}.example:8388#🇭🇰香港{i}" for i in range(5)]
+        kr = [f"ss://{ss_userinfo}@kr{i}.example:8388#🇰🇷韩国{i}" for i in range(5)]
+        for line in jp + hk + kr:
+            alive.append(self._entry(line, "ss"))
+        priority_keys = {collector.history_key(line) for line in plain}
+        tcp, _ = collector.select_speed_shortlist(
+            alive, [], seed=1, history={}, now=now, priority_keys=priority_keys)
+        self.assertEqual(collector.ASIA_FLOOR_DEBUG["by_region_added"],
+                         {"HK": 5, "KR": 5, "JP": 30})
+        self.assertEqual(collector.ASIA_FLOOR_DEBUG["overflow_added"], 20)
+        self.assertEqual(collector.ASIA_FLOOR_DEBUG["added"], 60)
+        for line in jp + hk + kr:
+            self.assertIn(line, tcp)
+
     def test_shortlist_asia_floor_can_evict_priority_tail(self):
         # 回归（2026-12-05 实测 added=0）：首版保底把优先源也列入
         # 换出保护，名单被保护对象占满时亚洲候选一个都补不进。
@@ -904,6 +972,18 @@ class AsiaPublishFloorTests(unittest.TestCase):
 
     def _socks(self, host):
         return (f"socks5://u:p@{host}:1080#s", {"download_mbps": 1.0})
+
+    def test_floor_swaps_within_list_limit(self):
+        # 发布位 30 的盘子（2026-12-07）：名单已满 list_limit 时
+        # 保底靠换出尾部非亚洲条目，而不是把名单撑过上限。
+        kept = [self._socks(f"198.51.100.{i}") for i in range(1, 31)]
+        dropped = [self._ss("203.0.113.1", "🇯🇵日本")]
+        out, stats = collector.apply_asia_publish_floor(
+            kept, dropped, {}, [], list_limit=30)
+        self.assertEqual(len(out), 30)
+        self.assertEqual(stats["added"], 1)
+        self.assertEqual(stats["dropped"], 1)
+        self.assertIn("203.0.113.1", out[-1][0])
 
     def test_floor_backfills_labelled_asia_from_shaping_dropped(self):
         kept = [self._socks(f"198.51.100.{i}") for i in range(1, 4)]
