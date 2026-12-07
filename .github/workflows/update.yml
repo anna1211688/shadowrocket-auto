@@ -6,7 +6,7 @@ on:
     paths-ignore:
       - 'docs/quality_report.json'
   schedule:
-    - cron: '0 * * * *'
+    - cron: '*/30 * * * *'
   workflow_dispatch:
 
 # 顶层只给只读；只有 publish job 单独申请 contents: write。
