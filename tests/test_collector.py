@@ -943,6 +943,45 @@ class FieldEvidenceShapingTests(unittest.TestCase):
         self.assertTrue(any(u.startswith("ss://") for u, _ in kept))
 
 
+class WsTransportTests(unittest.TestCase):
+    """WS 传输排除（2026-12-08 用户拍板，只恢复这一条）。"""
+
+    def _vmess(self, net):
+        import base64 as _b64
+        import json as _json
+        payload = {"v": "2", "ps": "x", "add": "203.0.113.1", "port": "443",
+                   "id": "12345678-1234-1234-1234-123456789012", "aid": "0",
+                   "net": net, "type": "none", "host": "h.example",
+                   "path": "/", "tls": "tls"}
+        return "vmess://" + _b64.b64encode(
+            _json.dumps(payload).encode()).decode() + "#x"
+
+    def test_query_type_ws_excluded(self):
+        self.assertTrue(collector.is_ws_transport(
+            "vless://12345678-1234-1234-1234-123456789012@h.example:443?security=tls&type=ws&path=%2F#x"))
+        self.assertTrue(collector.is_ws_transport(
+            "trojan://pw@h.example:443?type=websocket#x"))
+
+    def test_non_ws_transports_pass(self):
+        self.assertFalse(collector.is_ws_transport(
+            "vless://12345678-1234-1234-1234-123456789012@h.example:443?security=reality&flow=xtls-rprx-vision#x"))
+        self.assertFalse(collector.is_ws_transport(
+            "vless://12345678-1234-1234-1234-123456789012@h.example:443?type=grpc&serviceName=s#x"))
+        self.assertFalse(collector.is_ws_transport(
+            "ss://YWVzLTEyOC1nY206dGVzdHBhc3M=@203.0.113.1:8388#x"))
+        self.assertFalse(collector.is_ws_transport(
+            "hysteria2://pw@h.example:443?sni=s.example#x"))
+
+    def test_vmess_net_field(self):
+        self.assertTrue(collector.is_ws_transport(self._vmess("ws")))
+        self.assertFalse(collector.is_ws_transport(self._vmess("tcp")))
+        self.assertFalse(collector.is_ws_transport(self._vmess("grpc")))
+
+    def test_unparseable_is_not_ws(self):
+        self.assertFalse(collector.is_ws_transport("vmess://!!!not-base64!!!"))
+        self.assertFalse(collector.is_ws_transport("not a uri at all"))
+
+
 class PublishSlotAllocationTests(unittest.TestCase):
     """发布位配额（2026-12-07 用户拍板）：30 = 亚洲 10 / 老兵 15 / 新节点 5。
 
