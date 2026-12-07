@@ -244,6 +244,23 @@ class ParallelRankTests(unittest.TestCase):
         self.assertEqual(calls, [node])
         self.assertNotIn("attempts", dict(results)[node])
 
+    def test_rank_by_speed_budget_bounds_the_wait(self):
+        # 审查整改（2026-12-08）：wait 带总预算超时——单个 worker
+        # 意外阻塞时，在测节点记 skipped_budget 收尾，不无限等。
+        import time as _time
+        nodes = ["trojan://secret@example.com:443#stuck"]
+
+        def fake_measure(uri, binary, deadline_seconds=None,
+                         download_url=speedtest.DOWNLOAD_URL):
+            _time.sleep(2)
+            return {"status": "ok", "stage": "complete", "download_mbps": 1.0}
+
+        with unittest.mock.patch.object(speedtest, "measure_node", fake_measure), \
+                unittest.mock.patch.object(speedtest, "SPEED_TEST_TOTAL_SECONDS", 0.2):
+            successful, results = speedtest.rank_by_speed(nodes, "sing-box", workers=1)
+        self.assertEqual(successful, [])
+        self.assertEqual(results[0][1]["status"], "skipped_budget")
+
     def test_rank_by_speed_extends_deadline_and_prioritises_marked_nodes(self):
         # 亚洲独立测速通道（2026-12-07）：被标记的节点必须先测、
         # 且拿到放宽后的单节点截止；未标记节点维持默认 45 秒。

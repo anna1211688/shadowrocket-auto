@@ -8,7 +8,6 @@
 import base64
 import json
 import unittest
-import urllib.parse
 
 import yaml
 

@@ -326,8 +326,11 @@ class AdversarialInputTests(unittest.TestCase):
         mocked.assert_called_once()
 
     def test_single_bad_node_does_not_raise(self):
+        # TypeError 是代码侧异常而非网络问题：不抛错，且按
+        # internal_error 归类（审查整改 2026-12-08，此前一律
+        # 伪装成 timeout）。
         with patch("scripts.collector.resolve_public_addresses", side_effect=TypeError("bad input")):
-            self.assertEqual(collector.test_node("vless://uuid@example.org:443")[0], "timeout")
+            self.assertEqual(collector.test_node("vless://uuid@example.org:443")[0], "internal_error")
 
     def test_subscription_input_caps_lines_and_length(self):
         old_count, old_length = collector.MAX_SOURCE_NODES, collector.MAX_LINE_LENGTH
@@ -389,7 +392,7 @@ class CnTierTests(unittest.TestCase):
         for i in range(50):
             alive.append(self._entry(f"ss://{ss_userinfo}@c{i}.example:8388", "ss"))
         udp = [f"hy2://secret@u{i}.example:443" for i in range(25)]
-        tcp, udp_short = collector.select_speed_shortlist(alive, udp, seed=1)
+        tcp, udp_short, _floor = collector.select_speed_shortlist(alive, udp, seed=1)
         tiers = [collector.cn_tier(line) for line in tcp]
         self.assertEqual(len(tcp), 200)
         self.assertEqual(sum(1 for line in tcp if collector.cdn_fronted(line)), 100)
@@ -410,7 +413,7 @@ class CnTierTests(unittest.TestCase):
         for line in asia_lines:
             alive.append(self._entry(line, "ss"))
         history = {collector.history_key(line): {"r": "JP"} for line in asia_lines}
-        tcp, _ = collector.select_speed_shortlist(alive, [], seed=1, history=history, now=now)
+        tcp, _, _floor = collector.select_speed_shortlist(alive, [], seed=1, history=history, now=now)
         self.assertEqual(len(tcp), collector.SPEED_TCP_LIMIT)
         for line in asia_lines:
             self.assertIn(line, tcp)
@@ -427,7 +430,7 @@ class CnTierTests(unittest.TestCase):
         sg_lines = [f"ss://{ss_userinfo}@sg{i}.example:8388#🇸🇬新加坡{i}" for i in range(5)]
         for line in sg_lines:
             alive.append(self._entry(line, "ss"))
-        tcp, _ = collector.select_speed_shortlist(alive, [], seed=1, history={}, now=now)
+        tcp, _, _floor = collector.select_speed_shortlist(alive, [], seed=1, history={}, now=now)
         self.assertEqual(len(tcp), collector.SPEED_TCP_LIMIT)
         for line in sg_lines:
             self.assertIn(line, tcp)
@@ -493,11 +496,11 @@ class CnTierTests(unittest.TestCase):
         # 亚洲候选全靠保底进入，断言只测保底本身。
         priority_keys = {collector.history_key(line) for line in plain}
         with unittest.mock.patch.object(collector, "ASIA_TCP_QUOTA", 10):
-            tcp, _ = collector.select_speed_shortlist(
+            tcp, _, _floor = collector.select_speed_shortlist(
                 alive, [], seed=1, history={}, now=now, priority_keys=priority_keys)
-        self.assertEqual(collector.ASIA_FLOOR_DEBUG["by_region_added"], {"HK": 5, "KR": 5})
-        self.assertEqual(collector.ASIA_FLOOR_DEBUG["overflow_added"], 0)
-        self.assertEqual(collector.ASIA_FLOOR_DEBUG["added"], 10)
+        self.assertEqual(_floor["by_region_added"], {"HK": 5, "KR": 5})
+        self.assertEqual(_floor["overflow_added"], 0)
+        self.assertEqual(_floor["added"], 10)
         for line in hk + kr:
             self.assertIn(line, tcp)
         for line in jp:
@@ -519,12 +522,12 @@ class CnTierTests(unittest.TestCase):
         for line in jp + hk + kr:
             alive.append(self._entry(line, "ss"))
         priority_keys = {collector.history_key(line) for line in plain}
-        tcp, _ = collector.select_speed_shortlist(
+        tcp, _, _floor = collector.select_speed_shortlist(
             alive, [], seed=1, history={}, now=now, priority_keys=priority_keys)
-        self.assertEqual(collector.ASIA_FLOOR_DEBUG["by_region_added"],
+        self.assertEqual(_floor["by_region_added"],
                          {"HK": 5, "KR": 5, "JP": 30})
-        self.assertEqual(collector.ASIA_FLOOR_DEBUG["overflow_added"], 20)
-        self.assertEqual(collector.ASIA_FLOOR_DEBUG["added"], 60)
+        self.assertEqual(_floor["overflow_added"], 20)
+        self.assertEqual(_floor["added"], 60)
         for line in jp + hk + kr:
             self.assertIn(line, tcp)
 
@@ -543,13 +546,13 @@ class CnTierTests(unittest.TestCase):
         for line in asia_lines:
             alive.append(self._entry(line, "ss"))
         priority_keys = {collector.history_key(line) for line in plain}
-        tcp, _ = collector.select_speed_shortlist(
+        tcp, _, _floor = collector.select_speed_shortlist(
             alive, [], seed=1, history={}, now=now, priority_keys=priority_keys)
         self.assertEqual(len(tcp), collector.SPEED_TCP_LIMIT)
         for line in asia_lines:
             self.assertIn(line, tcp)
-        self.assertEqual(collector.ASIA_FLOOR_DEBUG.get("added"), 10)
-        self.assertEqual(collector.ASIA_FLOOR_DEBUG.get("dropped"), 10)
+        self.assertEqual(_floor.get("added"), 10)
+        self.assertEqual(_floor.get("dropped"), 10)
 
     def test_shortlist_asia_floor_can_evict_veteran_tail(self):
         # 回归（2026-12-05 二轮实测 added=0）：收窄到只保护老兵后，
@@ -576,13 +579,13 @@ class CnTierTests(unittest.TestCase):
         # 前置条件自检：普通候选必须全是老兵，否则测试没模拟到饱和。
         for line in plain:
             self.assertTrue(collector.is_veteran(history[collector.history_key(line)], now))
-        tcp, _ = collector.select_speed_shortlist(
+        tcp, _, _floor = collector.select_speed_shortlist(
             alive, [], seed=1, history=history, now=now)
         self.assertEqual(len(tcp), collector.SPEED_TCP_LIMIT)
         for line in asia_lines:
             self.assertIn(line, tcp)
-        self.assertEqual(collector.ASIA_FLOOR_DEBUG.get("added"), 10)
-        self.assertEqual(collector.ASIA_FLOOR_DEBUG.get("dropped"), 10)
+        self.assertEqual(_floor.get("added"), 10)
+        self.assertEqual(_floor.get("dropped"), 10)
 
     def test_shortlist_backfills_from_c_when_ab_short(self):
         alive = []
@@ -591,7 +594,7 @@ class CnTierTests(unittest.TestCase):
         ss_userinfo = base64.urlsafe_b64encode(b"aes-128-gcm:secret").decode().rstrip("=")
         for i in range(100):
             alive.append(self._entry(f"ss://{ss_userinfo}@c{i}.example:8388", "ss"))
-        tcp, _ = collector.select_speed_shortlist(alive, [], seed=1)
+        tcp, _, _floor = collector.select_speed_shortlist(alive, [], seed=1)
         tiers = [collector.cn_tier(line) for line in tcp]
         self.assertEqual(len(tcp), 105)
         self.assertEqual(tiers.count(0), 5)
@@ -659,7 +662,7 @@ class CnTierTests(unittest.TestCase):
                 "f": (now - dt.timedelta(days=3)).isoformat(),
                 "l": now.isoformat(), "a": 30, "p": 10,
             }
-        tcp, _ = collector.select_speed_shortlist(alive, [], seed=1, history=history, now=now)
+        tcp, _, _floor = collector.select_speed_shortlist(alive, [], seed=1, history=history, now=now)
         for line in veteran_lines:
             self.assertIn(line, tcp)
 
@@ -785,7 +788,7 @@ class CnTierTests(unittest.TestCase):
         alive.append(self._entry(priority_line, "ss"))
         for i in range(100):
             alive.append(self._entry(f"ss://{ss_userinfo}@c{i}.example:8388", "ss"))
-        tcp, _ = collector.select_speed_shortlist(
+        tcp, _, _floor = collector.select_speed_shortlist(
             alive, [], seed=1, priority_keys={collector.history_key(priority_line)})
         self.assertIn(priority_line, tcp)
 
@@ -835,7 +838,7 @@ class CnTierTests(unittest.TestCase):
             alive.append(self._entry(f"vless://uuid@a{i}.example:443?security=reality&pbk=k", "vless"))
         for i in range(150):
             alive.append(self._entry(f"trojan://secret@b{i}.example:8443", "trojan"))
-        tcp, _ = collector.select_speed_shortlist(alive, [], seed=1)
+        tcp, _, _floor = collector.select_speed_shortlist(alive, [], seed=1)
         tiers = [collector.cn_tier(line) for line in tcp]
         self.assertEqual(len(tcp), 160)
         self.assertEqual(tiers.count(0), 10)
@@ -846,9 +849,9 @@ class CnTierTests(unittest.TestCase):
             self._entry(f"vless://uuid@a{i}.example:443?security=reality&pbk=k", "vless")
             for i in range(300)
         ]
-        tcp1, _ = collector.select_speed_shortlist(alive, [], seed=1)
-        tcp1_again, _ = collector.select_speed_shortlist(alive, [], seed=1)
-        tcp2, _ = collector.select_speed_shortlist(alive, [], seed=2)
+        tcp1, _, _floor = collector.select_speed_shortlist(alive, [], seed=1)
+        tcp1_again, _, _floor = collector.select_speed_shortlist(alive, [], seed=1)
+        tcp2, _, _floor = collector.select_speed_shortlist(alive, [], seed=2)
         self.assertEqual(tcp1, tcp1_again)
         self.assertEqual(len(tcp1), 200)
         self.assertNotEqual(set(tcp1), set(tcp2))
@@ -912,7 +915,6 @@ class FieldEvidenceShapingTests(unittest.TestCase):
         return uri, {"download_mbps": 5.0, "egress_type": egress}
 
     def test_vision_gate_and_exploration_slots(self):
-        import ipaddress as _ip
         nodes = [self._vision("198.51.100.1", "residential")]
         nodes += [self._vision(f"198.51.100.{10 + i}", "datacenter") for i in range(6)]
         nodes.append(self._vision("203.0.113.7", None))

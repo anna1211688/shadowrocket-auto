@@ -7,9 +7,17 @@
   - scripts/clash.py：Clash <-> URI 互转与 Clash 配置生成
     （clash_proxy_to_uri / uri_to_clash_proxy / build_clash_config /
     dump_clash_config / CLASH_* 常量），同样由本模块 re-export。
+  - scripts/speedtest.py：sing-box 隧道测速（亚洲通道单独截止
+    与大陆下载目标、连不上复核重试）；scripts/discovery.py：
+    固定渠道的新源发现；scripts/http_fetch.py：collector 与
+    discovery 共用的 HTTP 响应读取纪律；
+    scripts/publication_guard.py：公开产物敏感内容守卫（唯一
+    实现，含 find_sensitive_content）。
   本文件保留：配置常量、订阅解码、DNS 解析与地区推断 / GeoIP、
-  节点历史与候选筛选、质量报告、TCP 测活、源白名单与源抓取、
-  特殊源解析（FreeClashNode / 小汐搬运）与 main 主流程。
+  出口 IP 分类、Globalping 大陆可达性预筛、节点历史与候选筛
+  选、发布位配额分配与 WS 传输排除、质量报告、TCP 测活、源
+  白名单与源抓取、特殊源解析（FreeClashNode / 小汐搬运）与
+  main 主流程。
 外部导入方 (tests / speedtest / discovery) 依赖的公开函数签名保持不变。
 """
 import base64
@@ -42,10 +50,6 @@ if __name__ == "__main__" and "collector" not in sys.modules:
 
 try:
     from .uri_parse import (
-        _get_dedup_key_cached,
-        _get_dedup_key_impl,
-        _get_endpoint_cached,
-        _get_endpoint_impl,
         decode_base64,
         get_dedup_key,
         get_endpoint,
@@ -55,24 +59,17 @@ try:
         CLASH_FRONT_FILTER,
         CLASH_REGION_FILTERS,
         CLASH_RULE_PROVIDERS,
-        CLASH_RULES,
         CLASH_SERVICE_GROUPS,
         _CLASH_REGIONS,
-        _clash_query,
         build_clash_config,
         clash_proxy_to_uri,
         clash_yaml_to_uris,
         dump_clash_config,
-        extract_display_name,
         uri_to_clash_proxy,
     )
     from .http_fetch import read_response_bytes
 except ImportError:  # 直接以脚本运行（python scripts/collector.py）
     from uri_parse import (
-        _get_dedup_key_cached,
-        _get_dedup_key_impl,
-        _get_endpoint_cached,
-        _get_endpoint_impl,
         decode_base64,
         get_dedup_key,
         get_endpoint,
@@ -82,15 +79,12 @@ except ImportError:  # 直接以脚本运行（python scripts/collector.py）
         CLASH_FRONT_FILTER,
         CLASH_REGION_FILTERS,
         CLASH_RULE_PROVIDERS,
-        CLASH_RULES,
         CLASH_SERVICE_GROUPS,
         _CLASH_REGIONS,
-        _clash_query,
         build_clash_config,
         clash_proxy_to_uri,
         clash_yaml_to_uris,
         dump_clash_config,
-        extract_display_name,
         uri_to_clash_proxy,
     )
     from http_fetch import read_response_bytes
@@ -873,14 +867,11 @@ ASIA_SPEED_DEADLINE_SECONDS = 75
 # 候选（含超额的日本、以及台/新）按实测优先补满 ASIA_TCP_QUOTA。
 ASIA_REGION_QUOTAS = {"HK": 25, "KR": 15, "JP": 30}
 # 发布位（2026-12-07 用户拍板）：实际发布数长期被多样性闸门压
-# 在约 20 个，用户要求扩到 30。做法：多样性闸门刷掉的节点（已过测速）在深圳白名单过滤
+# 在约 20 个，用户要求扩到 30。做法：多样性闸门刷掉的节点（已过测速）在 WS 传输排除
 # 后按原排序补回候选池，整形按合并名单全局计探索位，最终由
 # allocate_publish_slots 在 30 个发布位内按配额分配——30 就是
 # 发布名单的目标长度，供给不足时自然少于 30。
 PUBLISH_LIST_TARGET = 30
-# 最近一轮亚洲保底的诊断计数（select_speed_shortlist 写入，main
-# 读进报告 stats，便于从外部核查保底到底看见了多少候选）。
-ASIA_FLOOR_DEBUG: dict = {}
 
 # 存活时长信号（2026-11-20 晚定）：深圳实测对照显示，小而稳定的
 # Pawdroid 订阅 9 个节点有 6 个可用，而我们每小时按「刚测速通过」
@@ -1409,6 +1400,9 @@ def select_speed_shortlist(alive: list[tuple], udp_candidates: list[str], seed: 
                            field_networks: list | None = None):
     """按组配额选 TCP 测速名单（CF 前置 A/B → 直连 A → 直连 B → C 档）。
 
+    返回 (tcp名单, udp名单, 亚洲保底诊断计数)——诊断计数原经
+    可变全局 ASIA_FLOOR_DEBUG 侧信道传递，审查整改（2026-12-08）
+    改为返回值，main 直接写进报告 stats。
     某组不足时，剩余名额按组优先级补位。
     组内先保优先节点——「老兵」（见 is_veteran）与优先源节点，按历史
     测通轮次、测活轮次排序；余量再按小时种子轮换抽取：alive 已按
@@ -1417,7 +1411,7 @@ def select_speed_shortlist(alive: list[tuple], udp_candidates: list[str], seed: 
     """
     if seed is None:
         seed = int(time.time() // 3600)
-    ASIA_FLOOR_DEBUG.clear()
+    floor_debug: dict = {}
     rng = random.Random(seed)
     if now is None:
         now = datetime.datetime.now(datetime.timezone.utc)
@@ -1523,7 +1517,7 @@ def select_speed_shortlist(alive: list[tuple], udp_candidates: list[str], seed: 
         overflow = [line for line in measured + labelled
                     if line not in picked_set]
         candidates = picked + overflow[:remaining]
-        ASIA_FLOOR_DEBUG.update({
+        floor_debug.update({
             "asia_before": asia_in,
             "candidates_measured": len(measured),
             "candidates_labelled": len(labelled),
@@ -1534,11 +1528,11 @@ def select_speed_shortlist(alive: list[tuple], udp_candidates: list[str], seed: 
         if need > 0:
             if len(tcp_shortlist) + need <= SPEED_TCP_LIMIT:
                 tcp_shortlist = tcp_shortlist + candidates[:need]
-                ASIA_FLOOR_DEBUG["added"] = need
+                floor_debug["added"] = need
             else:
                 protected = {e[0] for e in alive
                              if is_field_verified(e[0], field_networks)}
-                ASIA_FLOOR_DEBUG["protected"] = len(protected & in_list)
+                floor_debug["protected"] = len(protected & in_list)
                 keep: list[str] = []
                 dropped = 0
                 for line in reversed(tcp_shortlist):
@@ -1550,8 +1544,8 @@ def select_speed_shortlist(alive: list[tuple], udp_candidates: list[str], seed: 
                 keep.reverse()
                 room = SPEED_TCP_LIMIT - len(keep)
                 tcp_shortlist = keep + candidates[:min(need, room)]
-                ASIA_FLOOR_DEBUG["added"] = min(need, room)
-                ASIA_FLOOR_DEBUG["dropped"] = dropped
+                floor_debug["added"] = min(need, room)
+                floor_debug["dropped"] = dropped
     # UDP 名单：保送源节点与老兵优先（与 TCP 侧同一存活逻辑），其余
     # 按小时种子轮换，让新面孔也有被测到的机会。
     def udp_pref_rank(line: str) -> tuple:
@@ -1568,7 +1562,7 @@ def select_speed_shortlist(alive: list[tuple], udp_candidates: list[str], seed: 
     udp_preferred_lines = set(udp_preferred)
     udp_rest = [line for line in udp_candidates if line not in udp_preferred_lines]
     udp_shortlist = (udp_preferred + _rotate(udp_rest, rng))[:SPEED_UDP_LIMIT]
-    return tcp_shortlist, udp_shortlist
+    return tcp_shortlist, udp_shortlist, floor_debug
 
 
 GLOBALPING_API = "https://api.globalping.io/v1/measurements"
@@ -2102,7 +2096,10 @@ def test_node(line: str):
     except (socket.timeout, TimeoutError, DNSResolutionTimeout):
         return "timeout", line, None, protocol, None
     except Exception:
-        return "timeout", line, None, protocol, None
+        # 与 _classify_test_exception 同口径（审查整改，2026-12-08）：
+        # 非网络异常多半是代码 bug，记 internal_error，不再伪装成
+        # 节点超时——否则程序问题会被误读成节点不可达。
+        return "internal_error", line, None, protocol, None
 
 # 例外白名单：个别经用户逐个批准的非 GitHub 源主机。保持逐个批准、
 # 不开放通配或子域，避免采集器被任意 URL 滥用（SSRF 面不变）。
@@ -2638,7 +2635,7 @@ def main():
     # select_speed_shortlist），订阅排序先档位、再实测 Mbps。
     alive.sort(key=lambda x: (x[1], x[3], PROTOCOL_WEIGHT.get(x[2], 9)))
     field_networks = load_field_verified_networks()
-    tcp_shortlist, udp_shortlist = select_speed_shortlist(alive, udp_candidates, history=history, now=run_now,
+    tcp_shortlist, udp_shortlist, asia_floor_debug = select_speed_shortlist(alive, udp_candidates, history=history, now=run_now,
                                                           priority_keys=priority_keys,
                                                           field_networks=field_networks)
     veteran_picks = sum(1 for line in tcp_shortlist if is_veteran(history.get(history_key(line)), run_now))
@@ -2655,7 +2652,7 @@ def main():
             asia_region_by_uri[line] = region
     asia_picks = len(asia_uris)
     stats["asia_shortlist"] = asia_picks
-    stats["asia_floor"] = dict(ASIA_FLOOR_DEBUG)
+    stats["asia_floor"] = asia_floor_debug
     print(f"本轮历史条目 {len(history)} 个，测速名单含老兵节点 {veteran_picks} 个、优先源节点 {priority_picks} 个、亚洲地区节点 {asia_picks} 个")
     speed_shortlist = tcp_shortlist + udp_shortlist
 
