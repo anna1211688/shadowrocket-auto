@@ -1582,6 +1582,27 @@ def build_asia_funnel(speed_results, asia_uris, region_by_uri=None):
     return funnel
 
 
+def asia_stage_breakdown(nodes, history):
+    """一串 (uri, result) 节点按地区口径的亚洲分地区计数。
+
+    地区判定与发布位配额同口径：本轮实测出口 → 历史 r → 备注
+    推测。2026-12-07 23:00 轮实测：亚洲测速通过 22 个、实测
+    出口在亚洲 16 个，最终进订阅只有 3 个——流失发生在哪道工序
+    此前无从核查，main 在每道工序后各记一份本函数的结果
+    （stats["asia_stages"]），逐轮对照即可定位。
+    """
+    counts: dict[str, int] = {}
+    for uri, result in nodes:
+        region = result.get("egress_region") or (
+            history.get(history_key(uri)) or {}).get("r")
+        if not region:
+            inferred = infer_region(uri)
+            region = inferred if inferred != "OTHER" else None
+        if region in ASIA_REGIONS:
+            counts[region] = counts.get(region, 0) + 1
+    return counts
+
+
 def dedupe_by_endpoint(nodes: list[tuple]) -> list[tuple]:
     """同一服务器（host:端口）只保留第一条。
 
@@ -2620,6 +2641,10 @@ def main():
             entry = history.get(history_key(uri))
             if entry is not None:
                 entry["r"] = region
+    # 亚洲分阶段统计（asia_stages）：每道工序后记一份分地区计数，
+    # 定位测速通过的亚洲节点到底死在哪一关（2026-12-07 用户批准）。
+    stats["asia_stages"] = {
+        "speed_ok": asia_stage_breakdown(successful_speed_nodes, history)}
     # 订阅排序：CF 前置优先，深圳实测认证网段靠前，再按档位、同档
     # 内老兵靠前、再按出口
     # 类型（住宅>移动>未测>机场>代理——深圳实测住宅出口最耐活，出口
@@ -2632,23 +2657,27 @@ def main():
                                                   egress_rank(item[1]),
                                                   -item[1]["download_mbps"]))
     ranked_nodes, dropped_dupes = dedupe_by_endpoint(successful_speed_nodes)
+    stats["asia_stages"]["after_endpoint_dedupe"] = asia_stage_breakdown(ranked_nodes, history)
     if dropped_dupes:
         print(f"按服务器去重：丢弃同 host:端口 的重复节点 {dropped_dupes} 个，保留 {len(ranked_nodes)} 个独立节点")
     pre_dedupe_nodes = ranked_nodes
     ranked_nodes, dropped_concentrated = dedupe_for_subscription(ranked_nodes, priority_keys=priority_keys)
+    stats["asia_stages"]["after_diversity_caps"] = asia_stage_breakdown(ranked_nodes, history)
     if dropped_concentrated:
         print(f"多样性闸门：丢弃同服务/同网段超额节点 {dropped_concentrated} 个，保留 {len(ranked_nodes)} 个分散节点")
     # 深圳实测白名单：只作用于发布选择，采集/测速/历史照常积累。
     before_whitelist = len(ranked_nodes)
     ranked_nodes = [(uri, result) for uri, result in ranked_nodes if shenzhen_publishable(uri)]
     stats["shenzhen_filtered"] = before_whitelist - len(ranked_nodes)
+    stats["asia_stages"]["after_shenzhen_filter"] = asia_stage_breakdown(ranked_nodes, history)
     if stats["shenzhen_filtered"]:
         print(f"深圳实测白名单：滤除未实测验证类型 {stats['shenzhen_filtered']} 个，保留 {len(ranked_nodes)} 个")
     # 发布位扩容（PUBLISH_LIST_TARGET）：多样性闸门刷掉的节点已
     # 通过测速，只是同服务/同网段超额——白名单过滤后若名单不足
     # 目标，把这批节点按原排序补回候选池（仍须过白名单口径），
-    # 随后的整形按合并名单全局计探索位，最终在保底前截断到目标
-    # 长度。补回的节点排在闸门保留者之后，名单前段的多样性不变。
+    # 随后的整形按合并名单全局计探索位，最终由发布位配额分配
+    # 收口到目标长度。补回的节点排在闸门保留者之后，名单前段的
+    # 多样性不变。
     backfill = []
     if len(ranked_nodes) < PUBLISH_LIST_TARGET:
         kept_uris = {uri for uri, _ in ranked_nodes}
@@ -2656,11 +2685,13 @@ def main():
                     if item[0] not in kept_uris and shenzhen_publishable(item[0])]
         ranked_nodes = ranked_nodes + backfill
     stats["publish_backfill"] = {"pool": len(backfill), "appended": len(backfill)}
+    stats["asia_stages"]["after_backfill"] = asia_stage_breakdown(ranked_nodes, history)
     if backfill:
         print(f"发布位补位：多样性闸门刷掉的节点补回 {len(backfill)} 个，候选池 {len(ranked_nodes)} 个（目标 {PUBLISH_LIST_TARGET}）")
     # 大陆实测整形：Vision 出口门槛 + HY2 封顶（见整形函数的实测依据）。
     ranked_nodes, shaping_stats = apply_field_evidence_shaping(ranked_nodes, field_networks)
     stats.update(shaping_stats)
+    stats["asia_stages"]["after_shaping"] = asia_stage_breakdown(ranked_nodes, history)
     if any(shaping_stats.values()):
         print(f"大陆实测整形：未达标 Vision 超探索位滤除 {shaping_stats['vision_exploration_dropped']} 个、"
               f"HY2 超封顶滤除 {shaping_stats['hy2_capped']} 个、"
@@ -2670,6 +2701,7 @@ def main():
     # （含补位补回的多样性超额节点），某类缺货时按总排序补满。
     ranked_nodes, slot_stats = allocate_publish_slots(ranked_nodes, history, run_now)
     stats["publish_slots"] = slot_stats
+    stats["asia_stages"]["published"] = asia_stage_breakdown(ranked_nodes, history)
     print(f"发布位配额：亚洲 {slot_stats['asia']}/{PUBLISH_ASIA_SLOTS}"
           f"（可用 {slot_stats['asia_available']}）、"
           f"老兵 {slot_stats['veterans']}/{PUBLISH_VETERAN_SLOTS}"
@@ -2678,7 +2710,7 @@ def main():
           f"（可用 {slot_stats['new_available']}），"
           f"补位 {slot_stats['backfill']}，共 {len(ranked_nodes)} 个")
     selected = [uri for uri, _ in ranked_nodes[:MAX_NODES]]
-    # 漏斗末段：最终发布名单里的亚洲数（口径与发布级保底一致：
+    # 漏斗末段：最终发布名单里的亚洲数（口径与发布位配额一致：
     # 本轮实测出口 → 历史实测 → 备注推测）。
     stats["asia_funnel"]["published_asia"] = sum(
         1 for uri in selected

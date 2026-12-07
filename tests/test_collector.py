@@ -448,6 +448,17 @@ class CnTierTests(unittest.TestCase):
         self.assertEqual(funnel["skipped_budget"], 1)
         self.assertEqual(funnel["failed_by_status"], {"download_failed": 2})
 
+    def test_asia_stage_breakdown_counts_by_region(self):
+        nodes = [
+            ("ss://eA@203.0.113.1:8388#a", {"download_mbps": 1.0, "egress_region": "JP"}),
+            ("ss://eA@203.0.113.2:8388#🇭🇰香港", {"download_mbps": 1.0}),
+            ("ss://eA@203.0.113.3:8388#🇯🇵日本", {"download_mbps": 1.0, "egress_region": "US"}),
+            ("ss://eA@203.0.113.4:8388#plain", {"download_mbps": 1.0}),
+        ]
+        counts = collector.asia_stage_breakdown(nodes, {})
+        # 实测 JP 1 个；标注 HK 兜底 1 个；标注 JP 但实测 US 的不算；无地区的不算。
+        self.assertEqual(counts, {"JP": 1, "HK": 1})
+
     def test_asia_funnel_by_region(self):
         asia = {"a1", "a2", "a3"}
         results = [
