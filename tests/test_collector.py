@@ -614,6 +614,32 @@ class CnTierTests(unittest.TestCase):
         young = collector.update_node_history({}, [line], [], now)
         self.assertFalse(collector.is_veteran(young[collector.history_key(line)], now))
 
+    def test_stability_gate_window(self):
+        # w 窗口（2026-12-08）：相邻轮通过移位累积，隔一轮移 2 位，
+        # 久别清空；门槛要求最近 3 轮至少 2 轮通过。
+        import datetime as dt
+        t0 = dt.datetime(2026, 12, 8, tzinfo=dt.timezone.utc)
+        line = "trojan://pw@198.51.100.20:443"
+        key = collector.history_key(line)
+        history = collector.update_node_history({}, [line], [line], t0)
+        self.assertEqual(history[key]["w"], 0b001)
+        self.assertFalse(collector.passes_stability_gate(history[key]))
+        history = collector.update_node_history(history, [line], [line], t0 + dt.timedelta(hours=1))
+        self.assertEqual(history[key]["w"], 0b011)
+        self.assertTrue(collector.passes_stability_gate(history[key]))
+        # 隔一轮（间隔 3h）再通过：窗口 0b101，仍满足 2/3。
+        history = collector.update_node_history(history, [line], [line], t0 + dt.timedelta(hours=4))
+        self.assertEqual(history[key]["w"], 0b101)
+        self.assertTrue(collector.passes_stability_gate(history[key]))
+        # 久别（间隔 10h）再通过：窗口清空，只剩本轮。
+        history = collector.update_node_history(history, [line], [line], t0 + dt.timedelta(hours=14))
+        self.assertEqual(history[key]["w"], 0b001)
+        self.assertFalse(collector.passes_stability_gate(history[key]))
+        # 存量条目（无 w）：p>=2 代偿通过，p=1 不通过。
+        self.assertTrue(collector.passes_stability_gate({"p": 3}))
+        self.assertFalse(collector.passes_stability_gate({"p": 1}))
+        self.assertFalse(collector.passes_stability_gate(None))
+
     def test_history_prunes_stale_entries(self):
         import datetime as dt
         now = dt.datetime(2026, 11, 20, tzinfo=dt.timezone.utc)

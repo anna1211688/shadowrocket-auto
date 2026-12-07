@@ -54,6 +54,12 @@ class MainFlowTests(unittest.TestCase):
                 return_value={"203.0.113.9": {"type": "residential", "region": "JP"}},
             ), \
             unittest.mock.patch.object(collector, "lookup_region_by_ip", return_value=""), \
+            unittest.mock.patch.object(
+                collector, "cn_prescreen",
+                side_effect=lambda uris, **_kw: (list(uris), {
+                    "endpoints": 0, "checked": 0, "unknown": 0,
+                    "unreachable_endpoints": 0, "dropped_nodes": 0}),
+            ), \
             unittest.mock.patch("scripts.speedtest.rank_by_speed", side_effect=fake_rank), \
             unittest.mock.patch.dict(os.environ, env, clear=False):
             collector.main()

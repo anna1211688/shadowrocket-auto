@@ -127,6 +127,16 @@ class BuildClashConfigTests(unittest.TestCase):
             self.assertIn(name, groups["🚀 节点选择"]["proxies"])
         self.assertEqual(config["rules"][-1], "MATCH,🐟 漏网之鱼")
 
+    def test_fallback_group_is_default(self):
+        # 故障转移（2026-12-08）：fallback 组含全部节点、且是节点
+        # 选择的第一顺位（新默认）——单条死了自动换下一条。
+        config = collector.build_clash_config(self.LINES)
+        groups = {g["name"]: g for g in config["proxy-groups"]}
+        self.assertEqual(groups["🔰 故障转移"]["type"], "fallback")
+        names = [p["name"] for p in config["proxies"]]
+        self.assertEqual(groups["🔰 故障转移"]["proxies"], names)
+        self.assertEqual(groups["🚀 节点选择"]["proxies"][0], "🔰 故障转移")
+
     def test_shunting_groups_and_rules(self):
         config = collector.build_clash_config(self.LINES)
         groups = {g["name"]: g for g in config["proxy-groups"]}
