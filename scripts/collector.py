@@ -848,13 +848,17 @@ ASIA_REGIONS = {"JP", "HK", "TW", "KR", "SG"}
 # ASIA_SPEED_DEADLINE_SECONDS）、优先开测，整轮预算耗尽时先饿到
 # 的是普通通道尾部。效果由 asia_funnel 漏斗统计逐轮验证。
 ASIA_TCP_QUOTA = 80
-# 发布位配额（2026-12-07 用户拍板）：30 个发布位按亚洲 10 /
-# 老兵 15 / 新节点 5 分配（allocate_publish_slots）。取代
-# 2026-12-06 的发布级亚洲保底（保底 5 个）：新方案里亚洲是
-# 独立的 10 席而非整形后的捞回；老兵也不再靠排序垄断前列，
-# 新节点有固定的 5 席入口。分类互斥，亚洲优先归桶。
-PUBLISH_ASIA_SLOTS = 10
-PUBLISH_VETERAN_SLOTS = 15
+# 发布位配额（2026-12-07 用户拍板，2026-12-08 调整）：30 个
+# 发布位按亚洲 15 / 老兵 10 / 新节点 5 分配
+# （allocate_publish_slots）。初版是亚洲 10 / 老兵 15，01:00 轮
+# 实测亚洲桶 10 席满额仍供不应求（通过 23 个只进 11 个），用户
+# 拍板把亚洲提到 15、老兵降到 10。亚洲口径就是 ASIA_REGIONS
+# 五地：香港、日本、台湾、韩国、新加坡。取代 2026-12-06 的发
+# 布级亚洲保底（保底 5 个）：亚洲是独立席位而非整形后的捞回；
+# 老兵也不再靠排序垄断前列，新节点有固定的 5 席入口。分类互
+# 斥，亚洲优先归桶。
+PUBLISH_ASIA_SLOTS = 15
+PUBLISH_VETERAN_SLOTS = 10
 PUBLISH_NEW_SLOTS = 5
 # 亚洲通道的单节点测速截止（秒）：测速跑在 GitHub 的欧美 runner
 # 上，亚洲出口建隧道 + 三次采样下载更容易撞上 speedtest 的默认
@@ -967,8 +971,9 @@ def apply_field_evidence_shaping(ranked_nodes, field_networks=None):
 
 
 def allocate_publish_slots(ranked_nodes, history, now):
-    """发布位配额分配（2026-12-07 用户拍板）：30 个发布位按
-    亚洲 10 / 老兵 15 / 新节点 5 分配，返回 (名单, 统计)。
+    """发布位配额分配（2026-12-07 用户拍板，2026-12-08 调整）：
+    30 个发布位按亚洲 15 / 老兵 10 / 新节点 5 分配，返回
+    (名单, 统计)。
 
     输入是已过测速、白名单与整形的发布排序名单（全部条目都是
     候选，不预先截断）。分类互斥、按亚洲 → 老兵 → 新节点顺序
@@ -2700,8 +2705,8 @@ def main():
         print(f"大陆实测整形：未达标 Vision 超探索位滤除 {shaping_stats['vision_exploration_dropped']} 个、"
               f"HY2 超封顶滤除 {shaping_stats['hy2_capped']} 个、"
               f"未认证 SS 超探索位滤除 {shaping_stats['ss_exploration_dropped']} 个，保留 {len(ranked_nodes)} 个")
-    # 发布位配额分配（2026-12-07 用户拍板）：30 个发布位按亚洲
-    # 10 / 老兵 15 / 新节点 5 分配；整形后的完整排序名单都是候选
+    # 发布位配额分配（2026-12-07 用户拍板，2026-12-08 调整）：
+    # 30 个发布位按亚洲 15 / 老兵 10 / 新节点 5 分配；整形后的完整排序名单都是候选
     # （含补位补回的多样性超额节点），某类缺货时按总排序补满。
     ranked_nodes, slot_stats = allocate_publish_slots(ranked_nodes, history, run_now)
     stats["publish_slots"] = slot_stats

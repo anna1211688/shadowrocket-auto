@@ -983,7 +983,7 @@ class WsTransportTests(unittest.TestCase):
 
 
 class PublishSlotAllocationTests(unittest.TestCase):
-    """发布位配额（2026-12-07 用户拍板）：30 = 亚洲 10 / 老兵 15 / 新节点 5。
+    """发布位配额（2026-12-07 用户拍板，2026-12-08 调整）：30 = 亚洲 15 / 老兵 10 / 新节点 5。
 
     取代 2026-12-06 的发布级亚洲保底（apply_asia_publish_floor 已删除）：
     亚洲是独立席位，老兵不再垄断排序，新节点有固定入口。
@@ -1005,7 +1005,7 @@ class PublishSlotAllocationTests(unittest.TestCase):
                 for uri, _ in items} if veteran else {}
 
     def test_allocation_fills_all_three_buckets(self):
-        asia = [self._item(f"203.0.113.{i}", region="JP") for i in range(1, 13)]
+        asia = [self._item(f"203.0.113.{i}", region="JP") for i in range(1, 18)]
         veterans = [self._item(f"198.51.100.{i}") for i in range(1, 19)]
         new = [self._item(f"192.0.2.{i}") for i in range(1, 9)]
         ranked = asia + veterans + new
@@ -1042,9 +1042,9 @@ class PublishSlotAllocationTests(unittest.TestCase):
         self.assertEqual(stats["asia_available"], 4)
         self.assertEqual(stats["veterans"], collector.PUBLISH_VETERAN_SLOTS)
         self.assertEqual(stats["new"], collector.PUBLISH_NEW_SLOTS)
-        self.assertEqual(stats["backfill"], 6)
+        self.assertEqual(stats["backfill"], 11)
         # 补位来自老兵桶溢出部分（排序最靠前的未入选者）。
-        for item in veterans[15:20]:
+        for item in veterans[10:20]:
             self.assertIn(item, out)
         self.assertIn(new[5], out)
 
