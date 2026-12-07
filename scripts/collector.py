@@ -848,13 +848,14 @@ ASIA_REGIONS = {"JP", "HK", "TW", "KR", "SG"}
 # ASIA_SPEED_DEADLINE_SECONDS）、优先开测，整轮预算耗尽时先饿到
 # 的是普通通道尾部。效果由 asia_funnel 漏斗统计逐轮验证。
 ASIA_TCP_QUOTA = 80
-# 发布级亚洲保底（2026-12-06）：短名单保底只管进测速，发布段的
-# 排序（老兵优先）＋实测整形（未认证 SS/Vision/HY2 只留探索位）
-# 会把亚洲节点整批刷掉——2026-12-06 实测一轮短名单亚洲 27 个、
-# 最终订阅 20 个里亚洲 0 个。用户拍板在整形之后再设一道保底：
-# apply_asia_publish_floor 从被整形刷掉的节点里捞回亚洲节点，
-# 发布名单里保底 ASIA_PUBLISH_QUOTA 个。
-ASIA_PUBLISH_QUOTA = 5
+# 发布位配额（2026-12-07 用户拍板）：30 个发布位按亚洲 10 /
+# 老兵 15 / 新节点 5 分配（allocate_publish_slots）。取代
+# 2026-12-06 的发布级亚洲保底（保底 5 个）：新方案里亚洲是
+# 独立的 10 席而非整形后的捞回；老兵也不再靠排序垄断前列，
+# 新节点有固定的 5 席入口。分类互斥，亚洲优先归桶。
+PUBLISH_ASIA_SLOTS = 10
+PUBLISH_VETERAN_SLOTS = 15
+PUBLISH_NEW_SLOTS = 5
 # 亚洲通道的单节点测速截止（秒）：测速跑在 GitHub 的欧美 runner
 # 上，亚洲出口建隧道 + 三次采样下载更容易撞上 speedtest 的默认
 # 45 秒绝对截止；亚洲短名单节点单独放宽到 75 秒，其余节点不变。
@@ -869,9 +870,9 @@ ASIA_REGION_QUOTAS = {"HK": 25, "KR": 15, "JP": 30}
 # 发布位（2026-12-07 用户拍板）：实际发布数长期被多样性闸门压
 # 在约 20 个（上限 MAX_NODES=150 从不是瓶颈），用户要求扩到
 # 30。做法：多样性闸门刷掉的节点（已过测速）在深圳白名单过滤
-# 后按原排序补回候选池，整形按合并名单全局计探索位，发布级
-# 亚洲保底之后按 PUBLISH_LIST_TARGET 截断——30 就是发布名单
-# 的目标长度，供给不足时自然少于 30。
+# 后按原排序补回候选池，整形按合并名单全局计探索位，最终由
+# allocate_publish_slots 在 30 个发布位内按配额分配——30 就是
+# 发布名单的目标长度，供给不足时自然少于 30。
 PUBLISH_LIST_TARGET = 30
 # 最近一轮亚洲保底的诊断计数（select_speed_shortlist 写入，main
 # 读进报告 stats，便于从外部核查保底到底看见了多少候选）。
@@ -965,73 +966,62 @@ def apply_field_evidence_shaping(ranked_nodes, field_networks=None):
     return kept, stats
 
 
-def apply_asia_publish_floor(kept, dropped, history, field_networks=None,
-                             list_limit=MAX_NODES):
-    """发布级亚洲保底：整形之后给发布名单保底 ASIA_PUBLISH_QUOTA
-    个亚洲名额，返回 (名单, 统计)。
+def allocate_publish_slots(ranked_nodes, history, now):
+    """发布位配额分配（2026-12-07 用户拍板）：30 个发布位按
+    亚洲 10 / 老兵 15 / 新节点 5 分配，返回 (名单, 统计)。
 
-    候选只来自 dropped（通过测速与深圳白名单、被实测整形刷掉的
-    节点，按发布排序排列）——白名单没过的类型不借保底复活，整形
-    的探索位结论也不推翻，只在上限内捞回。地区判定与短名单保底
-    同口径：实测优先（本轮 egress_region 或历史 r 字段），备注
-    推测（infer_region）兜底，实测候选排在标注候选之前。名单未
-    满 list_limit 时直接补入；已满时从尾部换出非亚洲条目，换出
-    保护只留实测认证网段（与短名单保底 B 方案同口径：老兵不豁
-    免，否则名单被老兵饱和时保底永远 added=0）。
+    输入是已过测速、白名单与整形的发布排序名单（全部条目都是
+    候选，不预先截断）。分类互斥、按亚洲 → 老兵 → 新节点顺序
+    归桶（亚洲老兵计入亚洲桶）：亚洲判定与既有口径一致（本轮
+    实测出口 egress_region → 历史 r → 备注推测）；老兵沿用
+    is_veteran 定义，不满足老兵条件的都算新节点。每桶按发布
+    排序取前 N 个；某桶供不应求时，空缺按总排序从未入选者
+    补满——配额是各类的保底/优先额，名单总长以
+    PUBLISH_LIST_TARGET 为准，不因某类缺货而缩水。输出恢复
+    发布排序。统计给出每桶可用数与实得数，缺货一眼可见。
     """
     def region_of(item):
         uri, result = item
         measured = result.get("egress_region") or (
             history.get(history_key(uri)) or {}).get("r")
         if measured:
-            return measured, True
+            return measured
         inferred = infer_region(uri)
-        return (inferred, False) if inferred != "OTHER" else (None, False)
+        return inferred if inferred != "OTHER" else None
 
-    stats = {"asia_before": 0, "candidates_measured": 0,
-             "candidates_labelled": 0, "added": 0, "protected": 0,
-             "dropped": 0}
-    asia_in = sum(1 for item in kept if region_of(item)[0] in ASIA_REGIONS)
-    stats["asia_before"] = asia_in
-    if asia_in >= ASIA_PUBLISH_QUOTA:
-        return kept, stats
-    kept_uris = {uri for uri, _ in kept}
-    measured_candidates = []
-    labelled_candidates = []
-    for item in dropped:
-        if item[0] in kept_uris:
-            continue
-        region, is_measured = region_of(item)
-        if region in ASIA_REGIONS:
-            (measured_candidates if is_measured
-             else labelled_candidates).append(item)
-    stats["candidates_measured"] = len(measured_candidates)
-    stats["candidates_labelled"] = len(labelled_candidates)
-    candidates = measured_candidates + labelled_candidates
-    need = min(ASIA_PUBLISH_QUOTA - asia_in, len(candidates))
-    if need <= 0:
-        return kept, stats
-    if len(kept) + need <= list_limit:
-        stats["added"] = need
-        return list(kept) + candidates[:need], stats
-    protected = {uri for uri, _ in kept
-                 if is_field_verified(uri, field_networks)}
-    stats["protected"] = len(protected)
-    keep = []
-    dropped_count = 0
-    excess = len(kept) + need - list_limit
-    for item in reversed(kept):
-        if (dropped_count < excess and item[0] not in protected
-                and region_of(item)[0] not in ASIA_REGIONS):
-            dropped_count += 1
-            continue
-        keep.append(item)
-    keep.reverse()
-    room = list_limit - len(keep)
-    stats["added"] = min(need, room)
-    stats["dropped"] = dropped_count
-    return keep + candidates[:stats["added"]], stats
-
+    buckets = {"asia": [], "veterans": [], "new": []}
+    for item in ranked_nodes:
+        if region_of(item) in ASIA_REGIONS:
+            buckets["asia"].append(item)
+        elif is_veteran(history.get(history_key(item[0])), now):
+            buckets["veterans"].append(item)
+        else:
+            buckets["new"].append(item)
+    quotas = {"asia": PUBLISH_ASIA_SLOTS,
+              "veterans": PUBLISH_VETERAN_SLOTS,
+              "new": PUBLISH_NEW_SLOTS}
+    picked: list = []
+    picked_uris: set = set()
+    stats: dict = {}
+    for name in ("asia", "veterans", "new"):
+        take = buckets[name][:quotas[name]]
+        stats[f"{name}_available"] = len(buckets[name])
+        stats[name] = len(take)
+        for item in take:
+            picked.append(item)
+            picked_uris.add(item[0])
+    backfill = 0
+    for item in ranked_nodes:
+        if len(picked) >= PUBLISH_LIST_TARGET:
+            break
+        if item[0] not in picked_uris:
+            picked.append(item)
+            picked_uris.add(item[0])
+            backfill += 1
+    stats["backfill"] = backfill
+    order = {uri: idx for idx, (uri, _) in enumerate(ranked_nodes)}
+    picked.sort(key=lambda item: order[item[0]])
+    return picked, stats
 
 def history_key(line: str) -> str:
     """节点在历史中的身份：用去重键（忽略备注名）的哈希。"""
@@ -2669,29 +2659,24 @@ def main():
     if backfill:
         print(f"发布位补位：多样性闸门刷掉的节点补回 {len(backfill)} 个，候选池 {len(ranked_nodes)} 个（目标 {PUBLISH_LIST_TARGET}）")
     # 大陆实测整形：Vision 出口门槛 + HY2 封顶（见整形函数的实测依据）。
-    pre_shaping_nodes = ranked_nodes
     ranked_nodes, shaping_stats = apply_field_evidence_shaping(ranked_nodes, field_networks)
     stats.update(shaping_stats)
     if any(shaping_stats.values()):
         print(f"大陆实测整形：未达标 Vision 超探索位滤除 {shaping_stats['vision_exploration_dropped']} 个、"
               f"HY2 超封顶滤除 {shaping_stats['hy2_capped']} 个、"
               f"未认证 SS 超探索位滤除 {shaping_stats['ss_exploration_dropped']} 个，保留 {len(ranked_nodes)} 个")
-    # 发布位截断：补位+整形后的名单按目标长度收口，截断部分不
-    # 进发布级保底的 kept——保底在 30 的盘子内换人（list_limit）。
-    ranked_nodes = ranked_nodes[:PUBLISH_LIST_TARGET]
-    # 发布级亚洲保底（2026-12-06）：整形刷掉的亚洲节点在此捞回，
-    # 候选池只限整形丢弃部分（白名单滤掉的不复活）。
-    kept_uris = {uri for uri, _ in ranked_nodes}
-    shaping_dropped = [item for item in pre_shaping_nodes if item[0] not in kept_uris]
-    ranked_nodes, asia_publish_stats = apply_asia_publish_floor(
-        ranked_nodes, shaping_dropped, history, field_networks,
-        list_limit=PUBLISH_LIST_TARGET)
-    stats["asia_publish_floor"] = asia_publish_stats
-    if asia_publish_stats["added"]:
-        print(f"发布级亚洲保底：整形后亚洲 {asia_publish_stats['asia_before']} 个，"
-              f"从整形丢弃池捞回 {asia_publish_stats['added']} 个"
-              f"（实测候选 {asia_publish_stats['candidates_measured']}、"
-              f"标注候选 {asia_publish_stats['candidates_labelled']}）")
+    # 发布位配额分配（2026-12-07 用户拍板）：30 个发布位按亚洲
+    # 10 / 老兵 15 / 新节点 5 分配；整形后的完整排序名单都是候选
+    # （含补位补回的多样性超额节点），某类缺货时按总排序补满。
+    ranked_nodes, slot_stats = allocate_publish_slots(ranked_nodes, history, run_now)
+    stats["publish_slots"] = slot_stats
+    print(f"发布位配额：亚洲 {slot_stats['asia']}/{PUBLISH_ASIA_SLOTS}"
+          f"（可用 {slot_stats['asia_available']}）、"
+          f"老兵 {slot_stats['veterans']}/{PUBLISH_VETERAN_SLOTS}"
+          f"（可用 {slot_stats['veterans_available']}）、"
+          f"新节点 {slot_stats['new']}/{PUBLISH_NEW_SLOTS}"
+          f"（可用 {slot_stats['new_available']}），"
+          f"补位 {slot_stats['backfill']}，共 {len(ranked_nodes)} 个")
     selected = [uri for uri, _ in ranked_nodes[:MAX_NODES]]
     # 漏斗末段：最终发布名单里的亚洲数（口径与发布级保底一致：
     # 本轮实测出口 → 历史实测 → 备注推测）。

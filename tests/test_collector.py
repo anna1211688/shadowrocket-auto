@@ -964,88 +964,82 @@ class FieldEvidenceShapingTests(unittest.TestCase):
         self.assertTrue(any(u.startswith("ss://") for u, _ in kept))
 
 
-class AsiaPublishFloorTests(unittest.TestCase):
-    """发布级亚洲保底（2026-12-06）：整形之后捞回亚洲节点，上限 5。"""
+class PublishSlotAllocationTests(unittest.TestCase):
+    """发布位配额（2026-12-07 用户拍板）：30 = 亚洲 10 / 老兵 15 / 新节点 5。
 
-    def _ss(self, host, name=""):
-        return (f"ss://eA@{host}:8388#{name}", {"download_mbps": 1.0})
+    取代 2026-12-06 的发布级亚洲保底（apply_asia_publish_floor 已删除）：
+    亚洲是独立席位，老兵不再垄断排序，新节点有固定入口。
+    """
 
-    def _socks(self, host):
-        return (f"socks5://u:p@{host}:1080#s", {"download_mbps": 1.0})
+    def setUp(self):
+        import datetime as dt
+        self.now = dt.datetime(2026, 12, 7, tzinfo=dt.timezone.utc)
+        self.old = (self.now - dt.timedelta(days=3)).isoformat()
 
-    def test_floor_swaps_within_list_limit(self):
-        # 发布位 30 的盘子（2026-12-07）：名单已满 list_limit 时
-        # 保底靠换出尾部非亚洲条目，而不是把名单撑过上限。
-        kept = [self._socks(f"198.51.100.{i}") for i in range(1, 31)]
-        dropped = [self._ss("203.0.113.1", "🇯🇵日本")]
-        out, stats = collector.apply_asia_publish_floor(
-            kept, dropped, {}, [], list_limit=30)
-        self.assertEqual(len(out), 30)
-        self.assertEqual(stats["added"], 1)
-        self.assertEqual(stats["dropped"], 1)
-        self.assertIn("203.0.113.1", out[-1][0])
+    def _item(self, host, name="", region=None):
+        result = {"download_mbps": 1.0}
+        if region:
+            result["egress_region"] = region
+        return (f"ss://eA@{host}:8388#{name}", result)
 
-    def test_floor_backfills_labelled_asia_from_shaping_dropped(self):
-        kept = [self._socks(f"198.51.100.{i}") for i in range(1, 4)]
-        dropped = [self._ss(f"203.0.113.{i}", f"🇯🇵日本东京{i}") for i in range(1, 9)]
-        dropped.append(self._ss("203.0.113.99", "🇮🇹意大利"))
-        out, stats = collector.apply_asia_publish_floor(kept, dropped, {}, [])
-        self.assertEqual(stats["asia_before"], 0)
-        self.assertEqual(stats["candidates_labelled"], 8)
-        self.assertEqual(stats["candidates_measured"], 0)
-        self.assertEqual(stats["added"], collector.ASIA_PUBLISH_QUOTA)
-        asia = [u for u, _ in out if "🇯🇵" in u]
-        self.assertEqual(len(asia), collector.ASIA_PUBLISH_QUOTA)
-        self.assertEqual(len(out), 3 + collector.ASIA_PUBLISH_QUOTA)
+    def _history(self, items, veteran=True):
+        return {collector.history_key(uri): {"f": self.old, "a": 10}
+                for uri, _ in items} if veteran else {}
 
-    def test_floor_prefers_measured_over_labelled(self):
-        kept = [self._socks("198.51.100.1")]
-        labelled = self._ss("203.0.113.1", "🇯🇵日本")
-        measured_uri, _ = self._ss("203.0.113.2", "plain-name")
-        measured = (measured_uri, {"download_mbps": 1.0, "egress_region": "HK"})
-        out, stats = collector.apply_asia_publish_floor(
-            kept, [labelled, measured], {}, [])
-        self.assertEqual(stats["candidates_measured"], 1)
-        self.assertEqual(stats["candidates_labelled"], 1)
-        self.assertEqual(stats["added"], 2)
-        # 实测候选排在标注候选之前补入。
-        self.assertEqual(out[1][0], measured_uri)
-        self.assertEqual(out[2][0], labelled[0])
+    def test_allocation_fills_all_three_buckets(self):
+        asia = [self._item(f"203.0.113.{i}", region="JP") for i in range(1, 13)]
+        veterans = [self._item(f"198.51.100.{i}") for i in range(1, 19)]
+        new = [self._item(f"192.0.2.{i}") for i in range(1, 9)]
+        ranked = asia + veterans + new
+        history = self._history(veterans)
+        out, stats = collector.allocate_publish_slots(ranked, history, self.now)
+        self.assertEqual(len(out), collector.PUBLISH_LIST_TARGET)
+        self.assertEqual(stats["asia"], collector.PUBLISH_ASIA_SLOTS)
+        self.assertEqual(stats["veterans"], collector.PUBLISH_VETERAN_SLOTS)
+        self.assertEqual(stats["new"], collector.PUBLISH_NEW_SLOTS)
+        self.assertEqual(stats["backfill"], 0)
+        # 输出恢复发布排序：亚洲桶在输入里排最前，输出仍以其打头。
+        self.assertEqual(out[0], asia[0])
 
-    def test_floor_uses_history_region_as_measured(self):
-        kept = [self._socks("198.51.100.1")]
-        uri, result = self._ss("203.0.113.5", "no-region-in-name")
-        history = {collector.history_key(uri): {"r": "TW"}}
-        out, stats = collector.apply_asia_publish_floor(
-            kept, [(uri, result)], history, [])
-        self.assertEqual(stats["candidates_measured"], 1)
-        self.assertEqual(stats["added"], 1)
+    def test_asia_veteran_counts_as_asia(self):
+        # 互斥归桶、亚洲优先：亚洲老兵占亚洲席，不占老兵席。
+        asia_vet = [self._item("203.0.113.1", region="HK")]
+        history = self._history(asia_vet)
+        out, stats = collector.allocate_publish_slots(asia_vet, history, self.now)
+        self.assertEqual(stats["asia"], 1)
+        self.assertEqual(stats["veterans"], 0)
+        self.assertEqual(len(out), 1)
 
-    def test_floor_noop_when_quota_already_met(self):
-        kept = [self._ss(f"203.0.113.{i}", f"🇰🇷韩国{i}") for i in range(1, 7)]
-        dropped = [self._ss("203.0.113.99", "🇯🇵日本")]
-        out, stats = collector.apply_asia_publish_floor(kept, dropped, {}, [])
-        self.assertEqual(out, kept)
-        self.assertEqual(stats["added"], 0)
+    def test_short_bucket_backfilled_by_rank_order(self):
+        # 亚洲缺货（只有 4 个）：空缺按总排序从未入选者补满到 30，
+        # 名单不因某类缺货而缩水。
+        asia = [self._item(f"203.0.113.{i}", region="KR") for i in range(1, 5)]
+        veterans = [self._item(f"198.51.100.{i}") for i in range(1, 21)]
+        new = [self._item(f"192.0.2.{i}") for i in range(1, 11)]
+        ranked = asia + veterans + new
+        history = self._history(veterans)
+        out, stats = collector.allocate_publish_slots(ranked, history, self.now)
+        self.assertEqual(len(out), collector.PUBLISH_LIST_TARGET)
+        self.assertEqual(stats["asia"], 4)
+        self.assertEqual(stats["asia_available"], 4)
+        self.assertEqual(stats["veterans"], collector.PUBLISH_VETERAN_SLOTS)
+        self.assertEqual(stats["new"], collector.PUBLISH_NEW_SLOTS)
+        self.assertEqual(stats["backfill"], 6)
+        # 补位来自老兵桶溢出部分（排序最靠前的未入选者）。
+        for item in veterans[15:20]:
+            self.assertIn(item, out)
+        self.assertIn(new[5], out)
 
-    def test_floor_swaps_tail_when_list_full_and_protects_verified(self):
-        import ipaddress as _ip
-        nets = [_ip.ip_network("202.50.253.0/24")]
-        kept = [self._socks(f"198.51.{i // 200}.{i % 200 + 1}")
-                for i in range(collector.MAX_NODES - 1)]
-        # 尾部放一个认证网段节点：换人时必须跳过它。
-        verified_tail = (f"socks5://u:p@202.50.253.9:1080#s", {"download_mbps": 1.0})
-        kept.append(verified_tail)
-        self.assertEqual(len(kept), collector.MAX_NODES)
-        dropped = [self._ss(f"203.0.113.{i}", f"🇯🇵日本{i}")
-                   for i in range(1, 6)]
-        out, stats = collector.apply_asia_publish_floor(kept, dropped, {}, nets)
-        self.assertEqual(len(out), collector.MAX_NODES)
-        self.assertEqual(stats["added"], collector.ASIA_PUBLISH_QUOTA)
-        self.assertEqual(stats["dropped"], collector.ASIA_PUBLISH_QUOTA)
-        self.assertEqual(stats["protected"], 1)
-        self.assertIn(verified_tail, out)
-
+    def test_labelled_asia_and_measured_priority(self):
+        # 地区判定：实测出口优先于备注——备注写日本但实测出口在
+        # 美国的节点不算亚洲；无实测时备注推测兜底算数。
+        fake_asia = self._item("203.0.113.1", "🇯🇵日本", region="US")
+        labelled = self._item("203.0.113.2", "🇯🇵日本")
+        out, stats = collector.allocate_publish_slots(
+            [fake_asia, labelled], {}, self.now)
+        self.assertEqual(stats["asia_available"], 1)
+        self.assertEqual(stats["asia"], 1)
+        self.assertIn(labelled, out)
 
 class LeidahubSourceTests(unittest.TestCase):
     """leidahub 免费节点雷达（2026-12-06 用户批准）：白名单精确主机。"""
