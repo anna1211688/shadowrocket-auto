@@ -404,16 +404,19 @@ def _probe_egress_ip(opener) -> str | None:
     return None
 
 
-def measure_node(uri, binary):
+def measure_node(uri, binary, deadline_seconds=NODE_TEST_DEADLINE_SECONDS):
     """测一个节点：DNS 校验过的地址逐个尝试，直到连通或用完。
 
-    每个节点有绝对截止 NODE_TEST_DEADLINE_SECONDS：单次 socket 超时
-    只是空闲超时，慢慢滴数据的节点曾能把整轮测速拖到被工作流强杀；
-    现在每阶段都用剩余时间收紧，过期即放弃。首个地址连不上时换下一
-    个已校验地址（首地址 IPv6 不通、次地址可用的情况不再误杀）。
+    每个节点有绝对截止（默认 NODE_TEST_DEADLINE_SECONDS）：单次
+    socket 超时只是空闲超时，慢慢滴数据的节点曾能把整轮测速拖到
+    被工作流强杀；现在每阶段都用剩余时间收紧，过期即放弃。首个
+    地址连不上时换下一个已校验地址（首地址 IPv6 不通、次地址可用
+    的情况不再误杀）。deadline_seconds 由调用方按通道放宽——亚洲
+    独立测速通道（2026-12-07）从欧美 runner 测亚洲出口，建隧道
+    本就更慢，单独给 75 秒。
     """
     started = time.monotonic()
-    deadline = started + NODE_TEST_DEADLINE_SECONDS
+    deadline = started + deadline_seconds
     try:
         outbound = build_outbound(uri)
     except UnsupportedNode as exc:
@@ -649,21 +652,33 @@ def _report_result(result):
         )
 
 
-def rank_by_speed(nodes, binary, limit=SPEED_TEST_LIMIT, workers=SPEED_TEST_WORKERS):
+def rank_by_speed(nodes, binary, limit=SPEED_TEST_LIMIT, workers=SPEED_TEST_WORKERS,
+                  extended_deadline_uris=frozenset(),
+                  extended_deadline_seconds=NODE_TEST_DEADLINE_SECONDS):
     """Speed-test a bounded, protocol-balanced shortlist; return URI/result pairs.
 
     Nodes are measured in parallel (each spawns its own sing-box process);
     nodes not started before the round deadline are reported skipped_budget.
+
+    extended_deadline_uris 里的节点（亚洲独立测速通道）用
+    extended_deadline_seconds 作为单节点截止，并在协议均衡后被
+    稳定地提到队首先测——整轮预算耗尽时先饿到的是普通通道尾部，
+    不是保留通道。
     """
     shortlist, results = _balanced_speed_shortlist(nodes, limit)
     results = list(results)
+    if extended_deadline_uris:
+        shortlist.sort(key=lambda uri: uri not in extended_deadline_uris)
     deadline = time.monotonic() + SPEED_TEST_TOTAL_SECONDS
     queue = list(shortlist)
     with ThreadPoolExecutor(max_workers=max(1, workers)) as pool:
         in_flight = {}
 
         def submit(uri):
-            in_flight[pool.submit(measure_node, uri, binary)] = uri
+            seconds = (extended_deadline_seconds if uri in extended_deadline_uris
+                       else NODE_TEST_DEADLINE_SECONDS)
+            in_flight[pool.submit(measure_node, uri, binary,
+                                   deadline_seconds=seconds)] = uri
 
         while queue and len(in_flight) < max(1, workers) and time.monotonic() < deadline:
             submit(queue.pop(0))

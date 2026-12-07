@@ -837,9 +837,17 @@ SPEED_UDP_LIMIT = 40
 # 亚洲近场地区保底（2026-12-02）：日/港/台/韩在全球池里占比低，
 # 测速名单按档位配额+轮换抽取时容易整轮缺席。历史条目的 r 字段
 # 记录实测出口地区，select_speed_shortlist 据此（备注推测次之）
-# 给 TCP 名单保底 ASIA_TCP_QUOTA 个亚洲名额。
-ASIA_REGIONS = {"JP", "HK", "TW", "KR"}
-ASIA_TCP_QUOTA = 30
+# 给 TCP 名单保底 ASIA_TCP_QUOTA 个亚洲名额。地区口径按用户
+# 2026-12-06 起反复给出的清单：日/港/台/韩/新——2026-12-07 补上
+# 此前漏掉的新加坡（SG）。
+ASIA_REGIONS = {"JP", "HK", "TW", "KR", "SG"}
+# 亚洲独立测速通道（2026-12-07 用户批准）：配额 30 时每轮约 32 个
+# 亚洲候选进测速、活过测速的只有约 1 个，发布端再怎么保底也无货
+# 可捞。把 TCP 名额里的亚洲保留席位提到 80（总名单仍是 200，
+# 普通通道相应让出 50 席），并给亚洲节点单独放宽测速截止（见
+# ASIA_SPEED_DEADLINE_SECONDS）、优先开测，整轮预算耗尽时先饿到
+# 的是普通通道尾部。效果由 asia_funnel 漏斗统计逐轮验证。
+ASIA_TCP_QUOTA = 80
 # 发布级亚洲保底（2026-12-06）：短名单保底只管进测速，发布段的
 # 排序（老兵优先）＋实测整形（未认证 SS/Vision/HY2 只留探索位）
 # 会把亚洲节点整批刷掉——2026-12-06 实测一轮短名单亚洲 27 个、
@@ -847,6 +855,11 @@ ASIA_TCP_QUOTA = 30
 # apply_asia_publish_floor 从被整形刷掉的节点里捞回亚洲节点，
 # 发布名单里保底 ASIA_PUBLISH_QUOTA 个。
 ASIA_PUBLISH_QUOTA = 5
+# 亚洲通道的单节点测速截止（秒）：测速跑在 GitHub 的欧美 runner
+# 上，亚洲出口建隧道 + 三次采样下载更容易撞上 speedtest 的默认
+# 45 秒绝对截止；亚洲短名单节点单独放宽到 75 秒，其余节点不变。
+# 整轮总预算（SPEED_TEST_TOTAL_SECONDS）不扩大。
+ASIA_SPEED_DEADLINE_SECONDS = 75
 # 最近一轮亚洲保底的诊断计数（select_speed_shortlist 写入，main
 # 读进报告 stats，便于从外部核查保底到底看见了多少候选）。
 ASIA_FLOOR_DEBUG: dict = {}
@@ -1501,6 +1514,35 @@ def select_speed_shortlist(alive: list[tuple], udp_candidates: list[str], seed: 
     udp_rest = [line for line in udp_candidates if line not in udp_preferred_lines]
     udp_shortlist = (udp_preferred + _rotate(udp_rest, rng))[:SPEED_UDP_LIMIT]
     return tcp_shortlist, udp_shortlist
+
+
+def build_asia_funnel(speed_results, asia_uris):
+    """亚洲测速通道的漏斗统计：短名单里的亚洲节点在测速环节的
+    通过/失败分布。此前报告只有全局计数，亚洲节点具体死在哪种
+    失败上无从核查——2026-12-07 诊断订阅里亚洲只剩 1 个时，报告
+    连「32 个亚洲候选分别死于超时还是连不上」都答不出来。
+    skipped_budget 单列：那是整轮预算耗尽、根本没轮到测，不算
+    节点失败。unsupported（本地预检不支持的链接形态）不计入
+    tested，全局统计里已有。egress/published 两段由 main 在
+    后续阶段补进同一字典。"""
+    funnel = {"shortlist": len(asia_uris), "tested": 0, "ok": 0,
+              "skipped_budget": 0, "failed_by_status": {}}
+    for uri, result in speed_results:
+        if uri not in asia_uris:
+            continue
+        status = result.get("status")
+        if status == "unsupported":
+            continue
+        if status == "skipped_budget":
+            funnel["skipped_budget"] += 1
+            continue
+        funnel["tested"] += 1
+        if status == "ok":
+            funnel["ok"] += 1
+        else:
+            failed = funnel["failed_by_status"]
+            failed[status] = failed.get(status, 0) + 1
+    return funnel
 
 
 def dedupe_by_endpoint(nodes: list[tuple]) -> list[tuple]:
@@ -2429,14 +2471,15 @@ def main():
                                                           field_networks=field_networks)
     veteran_picks = sum(1 for line in tcp_shortlist if is_veteran(history.get(history_key(line)), run_now))
     priority_picks = sum(1 for line in tcp_shortlist if history_key(line) in priority_keys)
-    asia_picks = 0
+    asia_uris = set()
     for line in tcp_shortlist:
         region = (history.get(history_key(line)) or {}).get("r")
         if not region:
             inferred = infer_region(line)
             region = inferred if inferred != "OTHER" else None
         if region in ASIA_REGIONS:
-            asia_picks += 1
+            asia_uris.add(line)
+    asia_picks = len(asia_uris)
     stats["asia_shortlist"] = asia_picks
     stats["asia_floor"] = dict(ASIA_FLOOR_DEBUG)
     print(f"本轮历史条目 {len(history)} 个，测速名单含老兵节点 {veteran_picks} 个、优先源节点 {priority_picks} 个、亚洲地区节点 {asia_picks} 个")
@@ -2459,7 +2502,9 @@ def main():
     # 议均衡重排，TCP 200 + UDP 40 的名单会被它砍掉尾部并打乱配额
     # （审查整改，2026-11-21）。
     successful_speed_nodes, speed_results = rank_by_speed(
-        speed_shortlist, binary, limit=len(speed_shortlist)
+        speed_shortlist, binary, limit=len(speed_shortlist),
+        extended_deadline_uris=asia_uris,
+        extended_deadline_seconds=ASIA_SPEED_DEADLINE_SECONDS,
     )
     stats["proxy_speed_candidates_considered"] = len(speed_results)
     stats["proxy_speed_unsupported"] = sum(
@@ -2475,6 +2520,7 @@ def main():
     )
     stats["udp_unverified"] = max(0, stats.get("udp_unverified", 0) - stats["udp_speed_verified"])
     stats["proxy_speed_failed_or_unsupported"] = len(speed_results) - len(successful_speed_nodes)
+    stats["asia_funnel"] = build_asia_funnel(speed_results, asia_uris)
 
     # 出口 IP 质量检测：测速时经隧道实测到的出口 IP 在此批量分类
     # （数据中心/住宅/移动/已知代理出口＋出口国家）。原始出口 IP 只在
@@ -2510,6 +2556,11 @@ def main():
         "by_type": egress_by_type,
         "label_region_mismatch": label_mismatch,
     }
+    # 漏斗第二段：测速通过者里出口实测真在亚洲的有几个（标签自称
+    # 亚洲不算数——本轮量级上约三分之一标签与实测出口不符）。
+    stats["asia_funnel"]["egress_measured_asia"] = sum(
+        1 for _, result in successful_speed_nodes
+        if result.get("egress_region") in ASIA_REGIONS)
 
     if not successful_speed_nodes:
         write_quality_report(len(raw_nodes), unique_candidate_count, stats, alive, "preserved_previous", speed_results,
@@ -2573,6 +2624,13 @@ def main():
               f"（实测候选 {asia_publish_stats['candidates_measured']}、"
               f"标注候选 {asia_publish_stats['candidates_labelled']}）")
     selected = [uri for uri, _ in ranked_nodes[:MAX_NODES]]
+    # 漏斗末段：最终发布名单里的亚洲数（口径与发布级保底一致：
+    # 本轮实测出口 → 历史实测 → 备注推测）。
+    stats["asia_funnel"]["published_asia"] = sum(
+        1 for uri in selected
+        if egress_regions.get(get_dedup_key(uri)) in ASIA_REGIONS
+        or (history.get(history_key(uri)) or {}).get("r") in ASIA_REGIONS
+        or infer_region(uri) in ASIA_REGIONS)
     stats["field_verified"] = sum(1 for uri in selected if is_field_verified(uri, field_networks))
     if _below_publish_floor(len(selected)):
         # 发布下限门槛：零产出之外还要防「只剩个位数」的退化轮次——

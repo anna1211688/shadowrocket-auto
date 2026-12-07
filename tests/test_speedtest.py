@@ -194,7 +194,7 @@ class ParallelRankTests(unittest.TestCase):
         ]
         calls = []
 
-        def fake_measure(uri, binary):
+        def fake_measure(uri, binary, deadline_seconds=None):
             calls.append(uri)
             return {"status": "ok", "stage": "complete", "download_mbps": 10.0, "samples_mbps": [10.0]}
 
@@ -203,6 +203,31 @@ class ParallelRankTests(unittest.TestCase):
         self.assertEqual(sorted(calls), sorted(nodes))
         self.assertEqual(len(results), 3)
         self.assertEqual(len(successful), 3)
+
+    def test_rank_by_speed_extends_deadline_and_prioritises_marked_nodes(self):
+        # 亚洲独立测速通道（2026-12-07）：被标记的节点必须先测、
+        # 且拿到放宽后的单节点截止；未标记节点维持默认 45 秒。
+        nodes = [
+            "trojan://secret@example.com:443#general1",
+            "vless://12345678-1234-1234-1234-123456789012@example.com:443?encryption=none&security=reality&sni=cdn.example&fp=chrome&pbk=publickey&sid=abcd&type=ws&host=cdn.example&path=%2Fedge#general2",
+            "hy2://secret@example.com:443#asia",
+        ]
+        calls = []
+
+        def fake_measure(uri, binary, deadline_seconds=None):
+            calls.append((uri, deadline_seconds))
+            return {"status": "ok", "stage": "complete", "download_mbps": 10.0, "samples_mbps": [10.0]}
+
+        with unittest.mock.patch.object(speedtest, "measure_node", fake_measure):
+            successful, _ = speedtest.rank_by_speed(
+                nodes, "sing-box", workers=1,
+                extended_deadline_uris={nodes[2]},
+                extended_deadline_seconds=75)
+        self.assertEqual(len(successful), 3)
+        self.assertEqual(calls[0], (nodes[2], 75))
+        self.assertEqual(
+            sorted(seconds for _, seconds in calls[1:]),
+            [speedtest.NODE_TEST_DEADLINE_SECONDS] * 2)
 
 
 if __name__ == "__main__":
