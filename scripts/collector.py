@@ -1170,6 +1170,16 @@ def load_node_history() -> dict:
     return history if isinstance(history, dict) else {}
 
 
+def load_prescreen_cache() -> dict:
+    """从上一轮质量报告读回预筛判定缓存（同 node_history 机制）。"""
+    try:
+        report = json.loads(QUALITY_REPORT.read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return {}
+    cache = report.get("prescreen_cache")
+    return cache if isinstance(cache, dict) else {}
+
+
 # 发现源的状态同样保存在质量报告里跨轮累积（工作流只提交该文件）。
 DISCOVERED_PRUNE_DAYS = 7
 DISCOVERED_MAX_STORED = 50
@@ -1597,6 +1607,15 @@ GLOBALPING_API = "https://api.globalping.io/v1/measurements"
 # 先查，超上限的端点不查、直接保留（见 cn_prescreen docstring）。
 CN_PRESCREEN_MAX_ENDPOINTS = 90
 CN_PRESCREEN_BUDGET_SECONDS = 240.0
+# 预筛判定缓存（跨轮，随质量报告提交回仓库）：调度改半小时后
+# 每小时两轮、单轮最坏 240 次探针会撞穿免费额度 250 次/小时。
+# 端点判定短期内稳定，缓存复用把重复端点的调用降到零：可达
+# 判定信 120 分钟，不可达只信 45 分钟（死节点复活快、要勤
+# 复查）。缓存键是端点哈希（与 node_history 同口径，报告不落
+# 明文地址），条目超过 24 小时修剪。
+PRESCREEN_CACHE_TTL_REACHABLE_MINUTES = 120
+PRESCREEN_CACHE_TTL_UNREACHABLE_MINUTES = 45
+PRESCREEN_CACHE_PRUNE_HOURS = 24
 
 
 def gp_tcp_verdict(payload: dict) -> bool | None:
@@ -1652,7 +1671,49 @@ def _globalping_poll(measurement_id: str, deadline: float) -> bool | None:
     return None
 
 
-def cn_prescreen(uris, create=None, poll=None) -> tuple[list, dict]:
+def _prescreen_cache_key(host: str, port: int) -> str:
+    return hashlib.sha256(f"{host}:{port}".encode("utf-8")).hexdigest()[:16]
+
+
+def _prescreen_cache_fresh(entry, now: datetime.datetime) -> bool | None:
+    """缓存条目在有效期内返回其判定（True 可达 / False 不可达），
+    过期或格式不对返回 None（需要重测）。"""
+    if not isinstance(entry, dict):
+        return None
+    verdict = entry.get("v")
+    stamp = entry.get("t")
+    if not isinstance(verdict, bool) or not isinstance(stamp, str):
+        return None
+    try:
+        measured_at = datetime.datetime.fromisoformat(stamp)
+    except ValueError:
+        return None
+    if measured_at.tzinfo is None:
+        measured_at = measured_at.replace(tzinfo=datetime.timezone.utc)
+    age_minutes = (now - measured_at).total_seconds() / 60
+    ttl = (PRESCREEN_CACHE_TTL_REACHABLE_MINUTES if verdict
+           else PRESCREEN_CACHE_TTL_UNREACHABLE_MINUTES)
+    return verdict if 0 <= age_minutes < ttl else None
+
+
+def prune_prescreen_cache(cache: dict, now: datetime.datetime) -> dict:
+    """丢掉超过修剪期的缓存条目（格式不对的一并丢弃）。"""
+    kept = {}
+    for key, entry in cache.items():
+        if not isinstance(entry, dict) or not isinstance(entry.get("t"), str):
+            continue
+        try:
+            measured_at = datetime.datetime.fromisoformat(entry["t"])
+        except ValueError:
+            continue
+        if measured_at.tzinfo is None:
+            measured_at = measured_at.replace(tzinfo=datetime.timezone.utc)
+        if (now - measured_at).total_seconds() < PRESCREEN_CACHE_PRUNE_HOURS * 3600:
+            kept[key] = entry
+    return kept
+
+
+def cn_prescreen(uris, create=None, poll=None, cache=None, now=None) -> tuple[list, dict]:
     """候选的大陆可达性预筛（2026-12-08 用户拍板）：返回
     (保留名单, 统计)。
 
@@ -1661,21 +1722,35 @@ def cn_prescreen(uris, create=None, poll=None) -> tuple[list, dict]:
     再通，国内用户也连不上。接口异常/超时/超预算一律按未知保
     留：预筛只淘汰能确认的，绝不因第三方接口故障误杀整批。
     单轮最多查 CN_PRESCREEN_MAX_ENDPOINTS 个端点（免费额度
-    250 次/小时，2 探针 × 120 端点 = 240 次，压线使用；合并
-    触发的额外轮次可能把额度耗尽，耗尽后报错的一律按未知保留，
-    不误杀）。超出的端点不查、直接保留；输入顺序即优先级，
-    调用方把亚洲端点排在最前。CN_PRESCREEN=0 可关闭整道预筛。
+    250 次/小时；合并触发的额外轮次可能把额度耗尽，耗尽后报错
+    的一律按未知保留，不误杀）。超出的端点不查、直接保留；输
+    入顺序即优先级，调用方把亚洲端点排在最前。CN_PRESCREEN=0
+    可关闭整道预筛。cache 给定时，有效期内的判定直接复用、不
+    耗额度，本轮新判定写回 cache（由调用方随报告落盘）。
     沿革：初版只筛亚洲候选，当日用户要求所有实测走大陆通道后
     扩到全量名单。
     """
     create = create or _globalping_create
     poll = poll or _globalping_poll
+    now = now or datetime.datetime.now(datetime.timezone.utc)
     by_endpoint: dict[tuple, list] = {}
     for uri in uris:
         _, host, port = get_endpoint(uri)
         if host and port:
             by_endpoint.setdefault((host, port), []).append(uri)
     endpoints = list(by_endpoint)[:CN_PRESCREEN_MAX_ENDPOINTS]
+    verdicts: dict[tuple, bool | None] = {}
+    to_measure = endpoints
+    if cache is not None:
+        to_measure = []
+        for endpoint in endpoints:
+            fresh = _prescreen_cache_fresh(
+                cache.get(_prescreen_cache_key(*endpoint)), now)
+            if fresh is None:
+                to_measure.append(endpoint)
+            else:
+                verdicts[endpoint] = fresh
+    cached_count = len(verdicts)
     # 建测量与轮询共用同一个总截止（审查整改，2026-12-08）：
     # 初版先逐个同步建完测量才起算轮询预算，Globalping 慢响应
     # 时光建测量就能拖约 900 秒，叠加测速预算可能顶穿采集作业
@@ -1683,7 +1758,7 @@ def cn_prescreen(uris, create=None, poll=None) -> tuple[list, dict]:
     # verdicts 里没有它，下游自然不淘汰）。
     deadline = time.monotonic() + CN_PRESCREEN_BUDGET_SECONDS
     pending: dict[tuple, str] = {}
-    for host, port in endpoints:
+    for host, port in to_measure:
         if time.monotonic() >= deadline:
             break
         try:
@@ -1692,7 +1767,14 @@ def cn_prescreen(uris, create=None, poll=None) -> tuple[list, dict]:
             measurement_id = None
         if measurement_id:
             pending[(host, port)] = measurement_id
-    verdicts = {endpoint: poll(mid, deadline) for endpoint, mid in pending.items()}
+    for endpoint, mid in pending.items():
+        verdicts[endpoint] = poll(mid, deadline)
+    if cache is not None:
+        for endpoint in pending:
+            verdict = verdicts.get(endpoint)
+            if verdict is not None:
+                cache[_prescreen_cache_key(*endpoint)] = {
+                    "v": verdict, "t": now.isoformat()}
     dropped_endpoints = {ep for ep, verdict in verdicts.items() if verdict is False}
     kept = []
     for uri in uris:
@@ -1702,6 +1784,7 @@ def cn_prescreen(uris, create=None, poll=None) -> tuple[list, dict]:
     stats = {
         "endpoints": len(endpoints),
         "checked": sum(1 for verdict in verdicts.values() if verdict is not None),
+        "cached": cached_count,
         "unknown": sum(1 for verdict in verdicts.values() if verdict is None),
         "unreachable_endpoints": len(dropped_endpoints),
         "dropped_nodes": len(uris) - len(kept),
@@ -1900,6 +1983,7 @@ def write_quality_report(raw_count: int, candidate_count: int, stats: dict,
                          speed_results: list[tuple] | None = None,
                          selected: list[str] | None = None,
                          history: dict | None = None,
+                         prescreen_cache: dict | None = None,
                          discovered: dict | None = None,
                          discovery_stats: dict | None = None,
                          egress_summary: dict | None = None) -> None:
@@ -2045,6 +2129,9 @@ def write_quality_report(raw_count: int, candidate_count: int, stats: dict,
         # 历史只存哈希键与计数/时间戳，不含地址或凭据；随报告提交回
         # 仓库，供下一轮累积（工作流只提交本文件）。
         report["node_history"] = history
+    if prescreen_cache is not None:
+        # 预筛缓存同理只存端点哈希键与判定/时间戳，供下一轮复用。
+        report["prescreen_cache"] = prescreen_cache
     if discovered is not None:
         # 发现源是公开订阅地址（非凭据），可明文保存以便跨轮累积。
         report["discovered_sources"] = discovered
@@ -2490,6 +2577,7 @@ def _resolve_byxiaoxi_nodes(now: datetime.datetime) -> list[str]:
 def main():
     run_now = datetime.datetime.now(datetime.timezone.utc)
     history = load_node_history()
+    prescreen_cache = prune_prescreen_cache(load_prescreen_cache(), run_now)
     # 1. 读取源列表
     sources = []
     if SOURCES.exists():
@@ -2639,7 +2727,7 @@ def main():
     if not candidates:
         write_quality_report(len(raw_nodes), unique_candidate_count, stats, alive, "preserved_previous",
                              history=update_node_history(history, [], [], run_now),
-                             discovered=discovered_state, discovery_stats=discovery_stats)
+                             prescreen_cache=prescreen_cache, discovered=discovered_state, discovery_stats=discovery_stats)
         print(f"质量报告已更新: {QUALITY_REPORT}")
         print("没有可用候选节点，保留旧订阅。")
         return
@@ -2659,7 +2747,7 @@ def main():
     if not alive and not udp_candidates:
         write_quality_report(len(raw_nodes), unique_candidate_count, stats, alive, "preserved_previous",
                              history=update_node_history(history, [], [], run_now),
-                             discovered=discovered_state, discovery_stats=discovery_stats)
+                             prescreen_cache=prescreen_cache, discovered=discovered_state, discovery_stats=discovery_stats)
         print(f"质量报告已更新: {QUALITY_REPORT}")
         print("没有可进行协议级测速的节点，保留旧订阅。")
         return
@@ -2698,7 +2786,7 @@ def main():
     if not binary:
         write_quality_report(len(raw_nodes), unique_candidate_count, stats, alive, "preserved_previous",
                              history=update_node_history(history, [e[0] for e in alive], [], run_now),
-                             discovered=discovered_state, discovery_stats=discovery_stats)
+                             prescreen_cache=prescreen_cache, discovered=discovered_state, discovery_stats=discovery_stats)
         raise RuntimeError("sing-box binary unavailable; refusing to publish a latency-only ranking")
 
     # 大陆可达性预筛（2026-12-08 用户拍板）：全部测速候选先由
@@ -2713,7 +2801,8 @@ def main():
     if os.environ.get("CN_PRESCREEN", "1") != "0" and speed_shortlist:
         prescreen_input = sorted(asia_uris) + [
             u for u in speed_shortlist if u not in asia_uris]
-        kept_all, prescreen_stats = cn_prescreen(prescreen_input)
+        kept_all, prescreen_stats = cn_prescreen(
+            prescreen_input, cache=prescreen_cache, now=run_now)
         dropped_uris = set(prescreen_input) - set(kept_all)
         kept_asia = [u for u in kept_all if u in asia_uris]
         prescreen_stats["asia_dropped_nodes"] = len(
@@ -2807,7 +2896,7 @@ def main():
     if not successful_speed_nodes:
         write_quality_report(len(raw_nodes), unique_candidate_count, stats, alive, "preserved_previous", speed_results,
                              history=update_node_history(history, [e[0] for e in alive], [], run_now),
-                             discovered=discovered_state, discovery_stats=discovery_stats, egress_summary=egress_summary)
+                             prescreen_cache=prescreen_cache, discovered=discovered_state, discovery_stats=discovery_stats, egress_summary=egress_summary)
         print("没有节点通过实际代理下载测试，保留上一版订阅。")
         return
 
@@ -2926,7 +3015,8 @@ def main():
     # 的剔掉，从配额分配前的候选池按原规则重新分配补位（只补
     # 一波——补进的节点本轮已过主预筛与测速，不再重复复检）。
     if os.environ.get("CN_PRESCREEN", "1") != "0" and selected:
-        kept_final, final_stats = cn_prescreen(selected)
+        kept_final, final_stats = cn_prescreen(
+            selected, cache=prescreen_cache, now=run_now)
         dropped_final = [u for u in selected if u not in set(kept_final)]
         if dropped_final:
             refill_pool = [item for item in pre_slot_nodes
@@ -2954,7 +3044,7 @@ def main():
         # 拿残缺订阅覆盖健康版只会让所有用户一起掉线。
         stats["degraded_below_floor"] = len(selected)
         write_quality_report(len(raw_nodes), unique_candidate_count, stats, alive, "preserved_previous", speed_results,
-                             history=history, discovered=discovered_state, discovery_stats=discovery_stats, egress_summary=egress_summary)
+                             history=history, prescreen_cache=prescreen_cache, discovered=discovered_state, discovery_stats=discovery_stats, egress_summary=egress_summary)
         print(f"本轮仅 {len(selected)} 个节点通过全部筛选，低于发布下限 {MIN_PUBLISH_NODES}，保留上一版订阅。")
         _print_source_failure_counts()
         return
@@ -2976,7 +3066,7 @@ def main():
     if clash_text:
         atomic_write_text(CLASH_OUTPUT, clash_text)
         print(f"  → {CLASH_OUTPUT} (Clash YAML, {stats['clash_proxies']} 个节点)")
-    write_quality_report(len(raw_nodes), unique_candidate_count, stats, alive, "updated", speed_results, selected=selected, history=history, discovered=discovered_state, discovery_stats=discovery_stats, egress_summary=egress_summary)
+    write_quality_report(len(raw_nodes), unique_candidate_count, stats, alive, "updated", speed_results, selected=selected, history=history, prescreen_cache=prescreen_cache, discovered=discovered_state, discovery_stats=discovery_stats, egress_summary=egress_summary)
     print(f"质量报告已更新: {QUALITY_REPORT}")
 
     _print_source_failure_counts()
