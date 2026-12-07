@@ -1674,6 +1674,29 @@ MAX_PER_NETWORK = 3
 MAX_PER_NETWORK_PRIORITY = 8
 
 
+def is_ws_transport(line: str) -> bool:
+    """节点是否走 WebSocket 传输（不分协议）。
+
+    发布排除的判定（2026-12-08 用户拍板「只恢复 WS 排除」）：
+    VMess 看 base64 JSON 的 net 字段，其余协议看链接参数 type。
+    解析不出的按非 WS 处理——排除只拦能确认的，不误杀。
+    """
+    if get_protocol(line) == "vmess":
+        try:
+            data = json.loads(decode_base64(
+                line[8:].split("#", 1)[0].split("?", 1)[0]))
+        except (ValueError, TypeError):
+            return False
+        return isinstance(data, dict) and \
+            str(data.get("net") or "").lower() in ("ws", "websocket")
+    try:
+        query = urllib.parse.parse_qs(urllib.parse.urlsplit(line).query)
+    except ValueError:
+        return False
+    values = query.get("type") or []
+    return bool(values) and values[0].lower() in ("ws", "websocket")
+
+
 def dedupe_for_subscription(nodes: list[tuple], priority_keys: set | None = None) -> tuple[list[tuple], int]:
     """多样性闸门：同一服务最多留 MAX_PER_SERVICE 个入口，同一网段
     最多留 MAX_PER_NETWORK 个节点。输入须已按期望顺序排好。
@@ -2640,15 +2663,20 @@ def main():
     stats["asia_stages"]["after_diversity_caps"] = asia_stage_breakdown(ranked_nodes, history)
     if dropped_concentrated:
         print(f"多样性闸门：丢弃同服务/同网段超额节点 {dropped_concentrated} 个，保留 {len(ranked_nodes)} 个分散节点")
-    # 深圳实测白名单已于 2026-12-07 移除（用户拍板「去掉看看」）：
-    # 2026-11-21 的协议口径（仅 SS/HY2/SOCKS5/VLESS Vision/gRPC
-    # 可发布、WS/Trojan 全禁）沿用两周后，已是亚洲节点的主要流失
-    # 关口之一（23:00 轮单关滤掉 17 个）。移除后全部协议类型可
-    # 发布，效果由 asia_stages 与订阅实数逐轮对照；shenzhen_filtered
-    # 保留记 0 以便与历史轮次对齐，口径需要恢复时按 git 历史还原
-    # shenzhen_publishable。认证网段优先（field_verified）不受影响。
-    stats["shenzhen_filtered"] = 0
-    stats["asia_stages"]["after_shenzhen_filter"] = asia_stage_breakdown(ranked_nodes, history)
+    # 发布排除：只剩 WS 传输一条（沿革：2026-11-21 深圳实测白名单
+    # 只放行五类协议；2026-12-07 用户拍板整表移除「去掉看看」，
+    # 亚洲发布随即 3→13；但 2026-12-08 凌晨用户国内实测 30 个节
+    # 点 14 个超时，新放进来的 WS 节点大面积阵亡（日本同机场 WS
+    # 批次 7 个只活 2 个），用户拍板「只恢复 WS 排除」——协议不再
+    # 设白名单，Trojan/VMess/VLESS 裸协议等都可发布，唯独 WS 传
+    # 输不分协议排除。认证网段优先（field_verified）不受影响。
+    before_ws = len(ranked_nodes)
+    ranked_nodes = [(uri, result) for uri, result in ranked_nodes
+                    if not is_ws_transport(uri)]
+    stats["ws_filtered"] = before_ws - len(ranked_nodes)
+    stats["asia_stages"]["after_ws_filter"] = asia_stage_breakdown(ranked_nodes, history)
+    if stats["ws_filtered"]:
+        print(f"WS 传输排除：滤除 {stats['ws_filtered']} 个，保留 {len(ranked_nodes)} 个")
     # 发布位扩容（PUBLISH_LIST_TARGET）：多样性闸门刷掉的节点已
     # 通过测速，只是同服务/同网段超额——名单不足目标时把这批节
     # 点按原排序补回候选池，随后的整形按合并名单全局计探索位，
@@ -2658,7 +2686,7 @@ def main():
     if len(ranked_nodes) < PUBLISH_LIST_TARGET:
         kept_uris = {uri for uri, _ in ranked_nodes}
         backfill = [item for item in pre_dedupe_nodes
-                    if item[0] not in kept_uris]
+                    if item[0] not in kept_uris and not is_ws_transport(item[0])]
         ranked_nodes = ranked_nodes + backfill
     stats["publish_backfill"] = {"pool": len(backfill), "appended": len(backfill)}
     stats["asia_stages"]["after_backfill"] = asia_stage_breakdown(ranked_nodes, history)
