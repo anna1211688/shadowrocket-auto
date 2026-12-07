@@ -414,6 +414,40 @@ class CnTierTests(unittest.TestCase):
         for line in asia_lines:
             self.assertIn(line, tcp)
 
+    def test_shortlist_asia_floor_covers_singapore(self):
+        # 地区口径含新加坡（2026-12-07 补）：SG 标注候选同样受
+        # 短名单保底覆盖，此前 ASIA_REGIONS 漏了 SG。
+        import datetime as dt
+        now = dt.datetime(2026, 12, 7, tzinfo=dt.timezone.utc)
+        ss_userinfo = base64.urlsafe_b64encode(b"aes-128-gcm:secret").decode().rstrip("=")
+        alive = []
+        for i in range(250):
+            alive.append(self._entry(f"ss://{ss_userinfo}@c{i}.example:8388", "ss"))
+        sg_lines = [f"ss://{ss_userinfo}@sg{i}.example:8388#🇸🇬新加坡{i}" for i in range(5)]
+        for line in sg_lines:
+            alive.append(self._entry(line, "ss"))
+        tcp, _ = collector.select_speed_shortlist(alive, [], seed=1, history={}, now=now)
+        self.assertEqual(len(tcp), collector.SPEED_TCP_LIMIT)
+        for line in sg_lines:
+            self.assertIn(line, tcp)
+
+    def test_asia_funnel_counts_outcomes(self):
+        asia = {"a1", "a2", "a3", "a4", "a5"}
+        results = [
+            ("a1", {"status": "ok"}),
+            ("a2", {"status": "download_failed"}),
+            ("a3", {"status": "skipped_budget"}),
+            ("a4", {"status": "unsupported"}),
+            ("a5", {"status": "download_failed"}),
+            ("x1", {"status": "ok"}),
+        ]
+        funnel = collector.build_asia_funnel(results, asia)
+        self.assertEqual(funnel["shortlist"], 5)
+        self.assertEqual(funnel["tested"], 3)
+        self.assertEqual(funnel["ok"], 1)
+        self.assertEqual(funnel["skipped_budget"], 1)
+        self.assertEqual(funnel["failed_by_status"], {"download_failed": 2})
+
     def test_shortlist_asia_floor_can_evict_priority_tail(self):
         # 回归（2026-12-05 实测 added=0）：首版保底把优先源也列入
         # 换出保护，名单被保护对象占满时亚洲候选一个都补不进。

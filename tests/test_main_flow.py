@@ -33,7 +33,7 @@ class MainFlowTests(unittest.TestCase):
         report = root / "quality_report.json"
         self._clash_output = clash_output
 
-        def fake_rank(nodes, binary, limit=None):
+        def fake_rank(nodes, binary, limit=None, **_kwargs):
             return rank_result
 
         env = dict(os.environ, SING_BOX_PATH="/bin/true")
