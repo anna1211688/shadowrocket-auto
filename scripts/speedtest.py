@@ -557,11 +557,18 @@ def _attempt_download(uri, outbound, binary, started, deadline, download_url=DOW
                         stage = "proxy_download_read"
                         payload = bytearray()
                         try:
-                            while len(payload) <= SPEED_TEST_BYTES:
+                            # 只取前 SPEED_TEST_BYTES 字节计速：目标文件
+                            # 可能比这大得多（npmmirror 是整包 tarball），
+                            # 读满即停。旧代码读到 SPEED_TEST_BYTES+1
+                            # 字节再以「长度不等」判失败，导致 05:00 轮
+                            # 亚洲 31 个已连通节点全被记成
+                            # incomplete_download——Cloudflare 端点恰好
+                            # 只返回 262144 字节才一直没暴露。
+                            while len(payload) < SPEED_TEST_BYTES:
                                 if time.monotonic() >= deadline:
                                     return {"status": "download_failed", "stage": "node_deadline",
                                             "reason": "node_deadline_exceeded"}
-                                chunk = response.read(min(65536, SPEED_TEST_BYTES + 1 - len(payload)))
+                                chunk = response.read(min(65536, SPEED_TEST_BYTES - len(payload)))
                                 if not chunk:
                                     break
                                 payload.extend(chunk)
@@ -577,7 +584,7 @@ def _attempt_download(uri, outbound, binary, started, deadline, download_url=DOW
                                 **diagnostic,
                             }
                     elapsed = time.monotonic() - sample_start
-                    if len(payload) != SPEED_TEST_BYTES or elapsed <= 0:
+                    if len(payload) < SPEED_TEST_BYTES or elapsed <= 0:
                         return {
                             "status": "incomplete_download",
                             "stage": "download_validation",

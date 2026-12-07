@@ -391,6 +391,23 @@ class MeasureNodeMockTests(unittest.TestCase):
         self.assertEqual(result["egress_ip"], "203.0.113.9")
         self.assertTrue(processes and processes[0].terminated)
 
+    def test_oversized_body_counts_as_ok(self):
+        # 2026-12-08 05:00 轮实测：npmmirror 整包 tarball 比测速
+        # 字节数大，旧代码读到 SPEED_TEST_BYTES+1 字节后以「长度
+        # 不等」判 incomplete_download，亚洲 31 个已连通节点全灭。
+        # 读满即停、只要求不少于 SPEED_TEST_BYTES 才是正确语义。
+        payload = b"x" * (speedtest.SPEED_TEST_BYTES + 100_000)
+
+        class Opener:
+            def open(self, request, timeout=None):
+                url = getattr(request, "full_url", str(request))
+                if "cdn-cgi/trace" in url:
+                    return _FakeResponse(b"ip=203.0.113.9\nloc=NL\n")
+                return _FakeResponse(payload)
+
+        result, _ = self._run_with_opener(Opener(), [self._addr("192.0.2.10")])
+        self.assertEqual(result["status"], "ok")
+
     def test_failover_to_second_address(self):
         payload = b"x" * speedtest.SPEED_TEST_BYTES
 
