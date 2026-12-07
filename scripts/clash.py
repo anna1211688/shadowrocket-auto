@@ -627,7 +627,13 @@ def build_clash_config(lines: list[str]) -> dict | None:
     test_url = "http://www.gstatic.com/generate_204"
     groups: list[dict] = [
         {"name": "🚀 节点选择", "type": "select",
-         "proxies": ["♻️ 自动选择", "自动前置", *_CLASH_REGIONS, "DIRECT", *names]},
+         "proxies": ["🔰 故障转移", "♻️ 自动选择", "自动前置", *_CLASH_REGIONS, "DIRECT", *names]},
+        # 故障转移（2026-12-08 用户拍板）：节点选择的新默认首选。
+        # fallback 按名单顺序用第一个可用节点、只在故障时切换，
+        # 不像 url-test 追最快来回跳——免费节点单条随时会死，
+        # 用户连的是组、死了自动换下一条，感知上就是不断线。
+        {"name": "🔰 故障转移", "type": "fallback", "url": test_url,
+         "interval": 300, "proxies": names},
         {"name": "♻️ 自动选择", "type": "url-test", "url": test_url,
          "interval": 300, "tolerance": 50, "proxies": names},
         {"name": "自动前置", "type": "url-test", "url": test_url,

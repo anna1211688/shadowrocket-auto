@@ -1069,6 +1069,20 @@ def is_veteran(entry: dict | None, now: datetime.datetime) -> bool:
             and entry.get("a", 0) >= VETERAN_MIN_ALIVE_ROUNDS)
 
 
+def passes_stability_gate(entry: dict | None) -> bool:
+    """稳定性门槛（2026-12-08 用户拍板）：最近 3 轮至少 2 轮通过
+    测速才可发布，新节点首轮通过先观察一轮。判据是历史条目的
+    w 窗口（update_node_history 按轮次间隔维护）；w 上线前的存
+    量条目以累计/连续通过轮次代偿（p>=2 或 s>=2 同样证明不止
+    活过一轮），此后按 w 严格执行。"""
+    if not entry:
+        return False
+    window = entry.get("w")
+    if window is not None:
+        return bin(window).count("1") >= 2
+    return entry.get("p", 0) >= 2 or entry.get("s", 0) >= 2
+
+
 def load_priority_sources() -> set:
     """优先源名单（config/priority_sources.txt）：小型精选订阅。
 
@@ -1319,7 +1333,8 @@ def update_discovered_sources(stored: dict, fetch_results: dict, rediscovered: s
 
 def update_node_history(history: dict, alive_lines, passed_lines, now: datetime.datetime) -> dict:
     """累积本轮结果并修剪：条目 {f:首见, l:最近见, a:测活轮次,
-    p:测通轮次, lp:最近测通时间, s:连续测通轮次, r:实测出口地区}。"""
+    p:测通轮次, lp:最近测通时间, s:连续测通轮次, w:最近 3 轮
+    通过窗口（位掩码）, r:实测出口地区}。"""
     stamp = now.isoformat()
     updated = {key: dict(entry) for key, entry in history.items() if isinstance(entry, dict)}
     for line in set(alive_lines):
@@ -1349,6 +1364,16 @@ def update_node_history(history: dict, alive_lines, passed_lines, now: datetime.
             entry["s"] = entry.get("s", 0) + 1
         else:
             entry["s"] = 1
+        # 最近 3 轮通过窗口 w（稳定性门槛用，2026-12-08）：bit0
+        # 本轮、bit1 上一轮、bit2 上上轮，1=通过测速。按与上一
+        # 轮的间隔移位：≤2.5h 相邻轮移 1 位，≤5h 隔一轮移 2 位，
+        # 更久窗口清空只记本轮——与 streak 的间隔口径一致。
+        if gap_hours is not None and 0 <= gap_hours <= 2.5:
+            entry["w"] = ((entry.get("w", 0) << 1) | 1) & 0b111
+        elif gap_hours is not None and 2.5 < gap_hours <= 5.0:
+            entry["w"] = ((entry.get("w", 0) << 2) | 1) & 0b111
+        else:
+            entry["w"] = 1
         entry["lp"] = stamp
         entry["l"] = stamp
         entry["p"] = entry.get("p", 0) + 1
@@ -1566,10 +1591,11 @@ def select_speed_shortlist(alive: list[tuple], udp_candidates: list[str], seed: 
 
 
 GLOBALPING_API = "https://api.globalping.io/v1/measurements"
-# 全量预筛后的端点上限：2 探针 × 120 端点 = 240 次，压在免费
-# 额度 250 次/小时之内；亚洲端点由调用方排在最前优先查，超出
-# 上限的端点不查、直接保留（见 cn_prescreen docstring）。
-CN_PRESCREEN_MAX_ENDPOINTS = 120
+# 全量预筛后的端点上限：主预筛 90 端点 × 2 探针 = 180 次，
+# 再留 60 次给发布前复检（最终名单 ≤30 端点），合计 240 次，
+# 压在免费额度 250 次/小时之内；亚洲端点由调用方排在最前优
+# 先查，超上限的端点不查、直接保留（见 cn_prescreen docstring）。
+CN_PRESCREEN_MAX_ENDPOINTS = 90
 CN_PRESCREEN_BUDGET_SECONDS = 240.0
 
 
@@ -2859,6 +2885,25 @@ def main():
         print(f"大陆实测整形：未达标 Vision 超探索位滤除 {shaping_stats['vision_exploration_dropped']} 个、"
               f"HY2 超封顶滤除 {shaping_stats['hy2_capped']} 个、"
               f"未认证 SS 超探索位滤除 {shaping_stats['ss_exploration_dropped']} 个，保留 {len(ranked_nodes)} 个")
+    # 稳定性门槛（2026-12-08 用户拍板）：最近 3 轮至少 2 轮通过
+    # 测速才发布，新节点首轮通过先观察——免费节点最大的死法是
+    # 「昙花一现」，单轮通过就上架等于把出勤率赌在运气上。门槛
+    # 后若不足发布下限，本轮放宽为全量并记 relaxed：门槛不能
+    # 把订阅冻死在旧版上，残缺名单另有发布下限兜底。
+    gate_kept = [(uri, result) for uri, result in ranked_nodes
+                 if passes_stability_gate(history.get(history_key(uri)))]
+    gate_held = len(ranked_nodes) - len(gate_kept)
+    gate_relaxed = False
+    if len(gate_kept) >= MIN_PUBLISH_NODES:
+        ranked_nodes = gate_kept
+    elif gate_held:
+        gate_relaxed = True
+    stats["stability_gate"] = {"held": gate_held, "relaxed": gate_relaxed}
+    stats["asia_stages"]["after_stability_gate"] = asia_stage_breakdown(ranked_nodes, history)
+    if gate_held:
+        print(f"稳定性门槛：暂扣首轮通过的新节点 {gate_held} 个"
+              f"（{'本轮供给不足已放宽' if gate_relaxed else '保留 ' + str(len(ranked_nodes)) + ' 个'}）")
+    pre_slot_nodes = list(ranked_nodes)
     # 发布位配额分配（2026-12-07 用户拍板，2026-12-08 调整）：
     # 30 个发布位按亚洲 15 / 老兵 10 / 新节点 5 分配；整形后的完整排序名单都是候选
     # （含补位补回的多样性超额节点），某类缺货时按总排序补满。
@@ -2876,6 +2921,25 @@ def main():
     # 数，此处全量即最终名单（旧 MAX_NODES=150 截断永不触发、
     # 纯属误导，审查整改 2026-12-08 删除）。
     selected = [uri for uri, _ in ranked_nodes]
+    # 发布前复检（2026-12-08 用户拍板）：主预筛在测速前做，名单
+    # 选完已隔十几分钟，临发布再让大陆探针扫一遍最终名单；刚死
+    # 的剔掉，从配额分配前的候选池按原规则重新分配补位（只补
+    # 一波——补进的节点本轮已过主预筛与测速，不再重复复检）。
+    if os.environ.get("CN_PRESCREEN", "1") != "0" and selected:
+        kept_final, final_stats = cn_prescreen(selected)
+        dropped_final = [u for u in selected if u not in set(kept_final)]
+        if dropped_final:
+            refill_pool = [item for item in pre_slot_nodes
+                           if item[0] not in set(dropped_final)]
+            ranked_nodes, _ = allocate_publish_slots(refill_pool, history, run_now)
+            selected = [uri for uri, _ in ranked_nodes]
+            stats["asia_stages"]["published"] = asia_stage_breakdown(ranked_nodes, history)
+        final_stats["dropped_final"] = len(dropped_final)
+        final_stats["refilled"] = len(selected) - len(kept_final)
+        stats["final_prescreen"] = final_stats
+        if dropped_final:
+            print(f"发布前复检：最终名单 {final_stats['dropped_final']} 个节点大陆探针"
+                  f"已不可达，剔除并补位 {final_stats['refilled']} 个")
     # 漏斗末段：最终发布名单里的亚洲数（口径与发布位配额一致：
     # 本轮实测出口 → 历史实测 → 备注推测）。
     stats["asia_funnel"]["published_asia"] = sum(
