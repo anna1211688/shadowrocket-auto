@@ -697,6 +697,47 @@ def rank_by_speed(nodes, binary, limit=SPEED_TEST_LIMIT, workers=SPEED_TEST_WORK
                 submit(queue.pop(0))
     for uri in queue:
         results.append((uri, {"status": "skipped_budget", "stage": "scheduler", "reason": "round_budget_exhausted"}))
+    # 连不上复核重试（2026-12-08 用户拍板）：首测 proxy_connect_failed
+    # 的节点在总预算内统一复测一次。这类失败近两轮占亚洲失败约
+    # 八成，其中一部分是瞬时抖动/对端限流而非真死。复测成功以复
+    # 测结果为准并标记 retry_recovered；仍失败保留复测结果。复测
+    # 条目带 attempts=2，collector 据此记 stats["speed_retry"]；
+    # 预算耗尽没轮到复测的条目保留首测结果（attempts 不标记）。
+    retry_positions = {idx for idx, (_, result) in enumerate(results)
+                       if result.get("status") == "proxy_connect_failed"}
+    if retry_positions and time.monotonic() < deadline:
+        retry_queue = [results[idx][0] for idx in sorted(retry_positions)]
+        with ThreadPoolExecutor(max_workers=max(1, workers)) as pool:
+            in_flight = {}
+
+            def submit_retry(uri):
+                seconds = (extended_deadline_seconds if uri in extended_deadline_uris
+                           else NODE_TEST_DEADLINE_SECONDS)
+                in_flight[pool.submit(measure_node, uri, binary,
+                                       deadline_seconds=seconds)] = uri
+
+            while retry_queue and len(in_flight) < max(1, workers) and time.monotonic() < deadline:
+                submit_retry(retry_queue.pop(0))
+            while in_flight:
+                done, _ = wait(in_flight, return_when=FIRST_COMPLETED)
+                for future in done:
+                    uri = in_flight.pop(future)
+                    try:
+                        result = future.result()
+                    except Exception as exc:  # measure_node should not raise; never lose a slot
+                        result = {"status": "download_failed", "stage": "scheduler",
+                                  "reason": type(exc).__name__}
+                    result["attempts"] = 2
+                    if result.get("status") == "ok":
+                        result["retry_recovered"] = True
+                    for idx in sorted(retry_positions):
+                        if results[idx][0] == uri:
+                            results[idx] = (uri, result)
+                            retry_positions.discard(idx)
+                            break
+                    _report_result(result)
+                while retry_queue and len(in_flight) < max(1, workers) and time.monotonic() < deadline:
+                    submit_retry(retry_queue.pop(0))
     successful = [(uri, result) for uri, result in results if result.get("status") == "ok"]
     successful.sort(key=lambda item: item[1]["download_mbps"], reverse=True)
     return successful, results
