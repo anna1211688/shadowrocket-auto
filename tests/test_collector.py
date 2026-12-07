@@ -995,6 +995,48 @@ class CnPrescreenTests(unittest.TestCase):
         self.assertIsNone(collector.gp_tcp_verdict({"status": "finished", "results": []}))
         self.assertIsNone(collector.gp_tcp_verdict({}))
 
+    def test_prescreen_cache_hit_skips_api_and_stale_remeasures(self):
+        # 判定缓存（2026-12-08）：新鲜判定零调用复用（不可达照样
+        # 淘汰），过期判定重测并写回缓存。
+        import datetime as dt
+        now = dt.datetime(2026, 12, 8, tzinfo=dt.timezone.utc)
+        uri_ok = "trojan://pw@203.0.113.2:443#kr-a"
+        uri_dead = "trojan://pw@198.51.100.9:443#hk-a"
+        key_ok = collector._prescreen_cache_key("203.0.113.2", 443)
+        key_dead = collector._prescreen_cache_key("198.51.100.9", 443)
+        calls = []
+
+        def fake_create(host, port):
+            calls.append((host, port))
+            return f"m-{host}-{port}"
+
+        def fake_poll(mid, deadline):
+            return True
+
+        # 两条判定都新鲜：一次接口调用都不该发生。
+        cache = {key_ok: {"v": True, "t": (now - dt.timedelta(minutes=30)).isoformat()},
+                 key_dead: {"v": False, "t": (now - dt.timedelta(minutes=30)).isoformat()}}
+        kept, stats = collector.cn_prescreen(
+            [uri_ok, uri_dead], create=fake_create, poll=fake_poll,
+            cache=cache, now=now)
+        self.assertEqual(kept, [uri_ok])
+        self.assertEqual(calls, [])
+        self.assertEqual(stats["cached"], 2)
+        # 可达判定过期（200 分钟 > 120）：重测，结论写回缓存。
+        cache = {key_ok: {"v": True, "t": (now - dt.timedelta(minutes=200)).isoformat()}}
+        kept, stats = collector.cn_prescreen(
+            [uri_ok], create=fake_create, poll=fake_poll,
+            cache=cache, now=now)
+        self.assertEqual(kept, [uri_ok])
+        self.assertEqual(calls, [("203.0.113.2", 443)])
+        self.assertEqual(stats["cached"], 0)
+        self.assertEqual(cache[key_ok], {"v": True, "t": now.isoformat()})
+        # 修剪：超过 24 小时的条目丢弃。
+        pruned = collector.prune_prescreen_cache(
+            {key_ok: {"v": True, "t": (now - dt.timedelta(hours=30)).isoformat()},
+             key_dead: {"v": False, "t": (now - dt.timedelta(hours=1)).isoformat()}}, now)
+        self.assertEqual(list(pruned), [key_dead])
+
     def test_prescreen_drops_only_confirmed_unreachable(self):
         asia = [
             "vless://12345678-1234-1234-1234-123456789012@203.0.113.1:443?security=tls#jp-a",
