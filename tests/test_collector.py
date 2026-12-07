@@ -990,7 +990,7 @@ class CnPrescreenTests(unittest.TestCase):
             host, port = mid[2:].rsplit("-", 1)
             return verdicts[(host, int(port))]
 
-        kept, stats = collector.cn_prescreen_asia(
+        kept, stats = collector.cn_prescreen(
             asia, create=fake_create, poll=fake_poll)
         self.assertEqual(kept, asia[1:])
         self.assertEqual(stats["endpoints"], 4)
@@ -1010,7 +1010,7 @@ class CnPrescreenTests(unittest.TestCase):
             return "m-1"
 
         with unittest.mock.patch.object(collector, "CN_PRESCREEN_BUDGET_SECONDS", 0):
-            kept, stats = collector.cn_prescreen_asia(
+            kept, stats = collector.cn_prescreen(
                 asia, create=fake_create, poll=lambda mid, dl: True)
         self.assertEqual(creates, [])
         self.assertEqual(kept, asia)
