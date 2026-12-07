@@ -39,6 +39,19 @@ class PublicationGuardTests(unittest.TestCase):
             errors = validate_public_artifacts(root)
             self.assertTrue(any("clash.yaml" in e for e in errors), errors)
 
+    def test_rejects_query_credential_in_quality_report(self):
+        # 2026-12-08：带 ?token= / &secret= 的源地址原样进公开报告
+        # 等于公开令牌，守卫必须拦下（写入侧另有剥离作第一道）。
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            self.write_valid(root)
+            report = json.loads((root / "quality_report.json").read_text(encoding="utf-8"))
+            report["discovered_sources"] = {
+                "https://t.me/proxy?server=1.2.3.4&port=443&secret=ddaa": {"ok": 1}}
+            (root / "quality_report.json").write_text(json.dumps(report), encoding="utf-8")
+            errors = validate_public_artifacts(root)
+            self.assertTrue(any("url_query_credential" in e for e in errors), errors)
+
     def test_accepts_expected_public_artifacts(self):
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)

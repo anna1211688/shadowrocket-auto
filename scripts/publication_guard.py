@@ -16,11 +16,18 @@ SENSITIVE_PATTERNS = {
     "aws_key": re.compile(r"AKIA[0-9A-Z]{16}"),
     "private_key": re.compile(r"BEGIN [A-Z ]*PRIVATE KEY"),
     "url_userinfo": re.compile(r"https?://[^/\s:@]+:[^/@\s]+@", re.IGNORECASE),
-    # 查询串凭据模式（?token= / &secret=）暂不在此：已提交报告
-    # 里还有历史遗留的带 secret= 条目，要等 collector 的写入前
-    # 剥离（sanitize_public_url）跑过一轮、报告洗干净后再加，
-    # 否则守卫会先把存量报告判死。加模式时与 sanitize 的参数
-    # 名集合保持一致。
+    # 查询串里的凭据参数：发现源地址原样写进公开报告时，带
+    # ?token= / &secret= 的链接等于把令牌公开（2026-12-08 实测
+    # 报告里有 4 条 t.me/proxy 的 secret=）。参数名集合与
+    # collector.sanitize_public_url 的剥离口径保持一致——写入
+    # 前剥离是第一道，这道是兜底。本模式是分两步上的：05:00 轮
+    # 报告已由剥离洗净（2026-12-08 05:20 核查：全文 0 命中），
+    # 才补上，否则会先把存量报告判死。
+    "url_query_credential": re.compile(
+        r"[?&](?:token|api[_-]?key|access[_-]?token|secret|password|passwd)="
+        r"[^&\s\"']+",
+        re.IGNORECASE,
+    ),
 }
 
 

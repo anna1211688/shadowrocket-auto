@@ -1324,10 +1324,13 @@ class SensitiveContentGuardTests(unittest.TestCase):
         self.assertIn("url_userinfo", publication_guard.find_sensitive_content(
             "http://user:pass@example.org:8080/list"))
 
-    def test_query_credential_pattern_pending_until_report_is_clean(self):
-        # 查询凭据模式（url_query_credential）等已提交报告被写入
-        # 前剥离洗过一轮后再加，见 publication_guard 里的注释；
-        # 此处先锚定良性参数不误伤。
+    def test_detects_query_credentials_but_not_benign_params(self):
+        # 2026-12-08 实测：报告里存过带 secret= 的 t.me/proxy 链接。
+        # 本模式 05:00 轮报告洗净后才补上（见 publication_guard 注释）。
+        self.assertIn("url_query_credential", publication_guard.find_sensitive_content(
+            '"https://t.me/proxy?server=1.2.3.4&port=443&secret=dd11223344556677889900aabbccddeeff"'))
+        self.assertIn("url_query_credential", publication_guard.find_sensitive_content(
+            '"https://example.com/sub?token=abc123"'))
         self.assertEqual(publication_guard.find_sensitive_content(
             '"https://t.me/proxy?server=1.2.3.4&port=443"'), [])
 
