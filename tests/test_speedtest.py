@@ -282,8 +282,9 @@ class ParallelRankTests(unittest.TestCase):
                 extended_deadline_uris={nodes[2]},
                 extended_deadline_seconds=75)
         self.assertEqual(len(successful), 3)
-        # 亚洲通道：先测、75 秒截止、下载目标换大陆文件（2026-12-08）。
-        self.assertEqual(calls[0], (nodes[2], 75, speedtest.CN_DOWNLOAD_URL))
+        # 亚洲通道：先测、75 秒截止；下载目标已全量统一为大陆
+        # 文件（2026-12-08），普通节点同口径、同 URL。
+        self.assertEqual(calls[0], (nodes[2], 75, speedtest.DOWNLOAD_URL))
         self.assertEqual(
             sorted(seconds for _, seconds, _ in calls[1:]),
             [speedtest.NODE_TEST_DEADLINE_SECONDS] * 2)

@@ -1566,8 +1566,11 @@ def select_speed_shortlist(alive: list[tuple], udp_candidates: list[str], seed: 
 
 
 GLOBALPING_API = "https://api.globalping.io/v1/measurements"
-CN_PRESCREEN_MAX_ENDPOINTS = 60
-CN_PRESCREEN_BUDGET_SECONDS = 180.0
+# 全量预筛后的端点上限：2 探针 × 120 端点 = 240 次，压在免费
+# 额度 250 次/小时之内；亚洲端点由调用方排在最前优先查，超出
+# 上限的端点不查、直接保留（见 cn_prescreen docstring）。
+CN_PRESCREEN_MAX_ENDPOINTS = 120
+CN_PRESCREEN_BUDGET_SECONDS = 240.0
 
 
 def gp_tcp_verdict(payload: dict) -> bool | None:
@@ -1623,8 +1626,8 @@ def _globalping_poll(measurement_id: str, deadline: float) -> bool | None:
     return None
 
 
-def cn_prescreen_asia(uris, create=None, poll=None) -> tuple[list, dict]:
-    """亚洲候选的大陆可达性预筛（2026-12-08 用户拍板）：返回
+def cn_prescreen(uris, create=None, poll=None) -> tuple[list, dict]:
+    """候选的大陆可达性预筛（2026-12-08 用户拍板）：返回
     (保留名单, 统计)。
 
     按 (host, port) 端点去重后逐个向 Globalping 下测量；全部大
@@ -1632,8 +1635,12 @@ def cn_prescreen_asia(uris, create=None, poll=None) -> tuple[list, dict]:
     再通，国内用户也连不上。接口异常/超时/超预算一律按未知保
     留：预筛只淘汰能确认的，绝不因第三方接口故障误杀整批。
     单轮最多查 CN_PRESCREEN_MAX_ENDPOINTS 个端点（免费额度
-    250 次/小时，2 探针 × 60 端点 = 120 次，留足余量）；超出
-    的端点不查、直接保留。CN_PRESCREEN=0 可关闭整道预筛。
+    250 次/小时，2 探针 × 120 端点 = 240 次，压线使用；合并
+    触发的额外轮次可能把额度耗尽，耗尽后报错的一律按未知保留，
+    不误杀）。超出的端点不查、直接保留；输入顺序即优先级，
+    调用方把亚洲端点排在最前。CN_PRESCREEN=0 可关闭整道预筛。
+    沿革：初版只筛亚洲候选，当日用户要求所有实测走大陆通道后
+    扩到全量名单。
     """
     create = create or _globalping_create
     poll = poll or _globalping_poll
@@ -2668,19 +2675,27 @@ def main():
                              discovered=discovered_state, discovery_stats=discovery_stats)
         raise RuntimeError("sing-box binary unavailable; refusing to publish a latency-only ranking")
 
-    # 大陆可达性预筛（2026-12-08 用户拍板，与亚洲通道换大陆下载
-    # 目标同轮上线）：亚洲候选先由 Globalping 的大陆探针确认服务
-    # 器端口从国内可达；不可达的整组跳过本轮测速——欧美 runner
-    # 测得再通，国内用户连不上也是白搭。asia_uris 随之收缩，漏
-    # 斗与分阶段统计都按预筛后的口径走；预筛阶段快照存
-    # prescreen_stage，写 asia_stages 时排在 speed_ok 之前。
+    # 大陆可达性预筛（2026-12-08 用户拍板）：全部测速候选先由
+    # Globalping 的大陆探针确认服务器端口从国内可达；不可达的
+    # 整组跳过本轮测速——欧美 runner 测得再通，国内用户连不上
+    # 也是白搭。初版只筛亚洲候选，当日用户要求所有实测走大陆
+    # 通道后扩到全量；亚洲端点排在输入最前，端点额度优先给它
+    # 们。asia_uris 随之收缩，漏斗与分阶段统计都按预筛后的口
+    # 径走；预筛阶段快照存 prescreen_stage，写 asia_stages 时
+    # 排在 speed_ok 之前。
     prescreen_stage = None
-    if os.environ.get("CN_PRESCREEN", "1") != "0" and asia_uris:
-        kept_asia, prescreen_stats = cn_prescreen_asia(sorted(asia_uris))
-        dropped_uris = set(asia_uris) - set(kept_asia)
+    if os.environ.get("CN_PRESCREEN", "1") != "0" and speed_shortlist:
+        prescreen_input = sorted(asia_uris) + [
+            u for u in speed_shortlist if u not in asia_uris]
+        kept_all, prescreen_stats = cn_prescreen(prescreen_input)
+        dropped_uris = set(prescreen_input) - set(kept_all)
+        kept_asia = [u for u in kept_all if u in asia_uris]
+        prescreen_stats["asia_dropped_nodes"] = len(
+            set(asia_uris) - set(kept_asia))
         stats["cn_prescreen"] = prescreen_stats
         if dropped_uris:
             tcp_shortlist = [u for u in tcp_shortlist if u not in dropped_uris]
+            udp_shortlist = [u for u in udp_shortlist if u not in dropped_uris]
             speed_shortlist = tcp_shortlist + udp_shortlist
             asia_uris = set(kept_asia)
         prescreen_stage = asia_stage_breakdown(

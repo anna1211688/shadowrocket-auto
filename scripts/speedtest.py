@@ -36,13 +36,14 @@ SPEED_TEST_TIMEOUT = 12
 # 单个节点的绝对截止（秒）：所有地址尝试、采样与出口探测共享这一份
 # 预算，杜绝滴流节点把整轮测速拖死（审查整改，2026-11-21）。
 NODE_TEST_DEADLINE_SECONDS = 45
-DOWNLOAD_URL = f"https://speed.cloudflare.com/__down?bytes={SPEED_TEST_BYTES}"
-# 亚洲通道的下载目标（2026-12-08 用户拍板）：大陆托管文件
-# （npmmirror 是阿里 CDN 上的 Node 官方镜像，版本钉死不会下线；
-# 测速代码每样本只读 SPEED_TEST_BYTES 就收尾，文件大小无所谓）。
-# 亚洲节点出口回大陆是强项、到 Cloudflare 反而可能绕路或被限，
-# 换成大陆目标测的才是用户实际使用方向（节点出口→大陆）。
-CN_DOWNLOAD_URL = "https://npmmirror.com/mirrors/node/v20.18.0/node-v20.18.0-linux-x64.tar.xz"
+# 下载测速目标（2026-12-08 用户拍板）：全部节点统一用大陆托管
+# 文件（npmmirror 是阿里 CDN 上的 Node 官方镜像，版本钉死不会
+# 下线；测速代码每样本只读 SPEED_TEST_BYTES 就收尾，文件大小
+# 无所谓）。沿革：最初全量用 Cloudflare 端点，凌晨先把亚洲通道
+# 切过来，用户随后要求所有实测都走大陆通道——统一后测的都是
+# 节点出口→大陆方向，与实际使用方向一致，且全量 Mbps 同一
+# 口径、跨地区可直接比。
+DOWNLOAD_URL = "https://npmmirror.com/mirrors/node/v20.18.0/node-v20.18.0-linux-x64.tar.xz"
 
 
 class UnsupportedNode(ValueError):
@@ -677,11 +678,8 @@ def rank_by_speed(nodes, binary, limit=SPEED_TEST_LIMIT, workers=SPEED_TEST_WORK
     extended_deadline_uris 里的节点（亚洲独立测速通道）用
     extended_deadline_seconds 作为单节点截止，并在协议均衡后被
     稳定地提到队首先测——整轮预算耗尽时先饿到的是普通通道尾部，
-    不是保留通道。亚洲通道的下载目标同时换成大陆托管文件
-    （CN_DOWNLOAD_URL，2026-12-08 用户拍板）：测的是节点出口→
-    大陆方向，与用户的实际使用方向一致；其余节点仍从
-    Cloudflare 下载。两组 Mbps 口径不同只影响粗排，发布分桶
-    （亚洲独立席位）不跨组比速度。
+    不是保留通道。下载目标全量统一为大陆托管文件（DOWNLOAD_URL，
+    2026-12-08 用户拍板），所有节点同一口径。
     """
     shortlist, results = _balanced_speed_shortlist(nodes, limit)
     results = list(results)
@@ -705,8 +703,7 @@ def rank_by_speed(nodes, binary, limit=SPEED_TEST_LIMIT, workers=SPEED_TEST_WORK
         def submit(uri):
             if uri in extended_deadline_uris:
                 future = pool.submit(measure_node, uri, binary,
-                                     deadline_seconds=extended_deadline_seconds,
-                                     download_url=CN_DOWNLOAD_URL)
+                                     deadline_seconds=extended_deadline_seconds)
             else:
                 future = pool.submit(measure_node, uri, binary,
                                      deadline_seconds=NODE_TEST_DEADLINE_SECONDS)
@@ -751,8 +748,7 @@ def rank_by_speed(nodes, binary, limit=SPEED_TEST_LIMIT, workers=SPEED_TEST_WORK
             def submit_retry(uri):
                 if uri in extended_deadline_uris:
                     future = pool.submit(measure_node, uri, binary,
-                                         deadline_seconds=extended_deadline_seconds,
-                                         download_url=CN_DOWNLOAD_URL)
+                                         deadline_seconds=extended_deadline_seconds)
                 else:
                     future = pool.submit(measure_node, uri, binary,
                                          deadline_seconds=NODE_TEST_DEADLINE_SECONDS)
