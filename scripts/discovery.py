@@ -22,6 +22,11 @@ import urllib.parse
 
 import requests
 
+try:
+    from .http_fetch import read_response_bytes
+except ImportError:  # 直接以脚本运行
+    from http_fetch import read_response_bytes
+
 USER_AGENT = (
     "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 "
     "(KHTML, like Gecko) Chrome/126.0 Safari/537.36"
@@ -116,25 +121,15 @@ def _fetch_bytes(url: str, headers: dict | None, deadline: float | None,
             allow_redirects=False,
             stream=True,
         ) as resp:
-            if resp.status_code != 200:
-                return None
-            chunks, total = [], 0
-            for chunk in resp.iter_content(chunk_size=16384):
-                if not chunk:
-                    continue
-                total += len(chunk)
-                if total > MAX_TEXT_BYTES:
-                    # 文本（truncate=True）截断保留已读部分——链接提取
-                    # 只需要前段，整页丢弃会白白损失大页面里的节点；
-                    # JSON 截断无法解析，超限即弃（二次审查整改）。
-                    if truncate:
-                        keep = len(chunk) - (total - MAX_TEXT_BYTES)
-                        if keep > 0:
-                            chunks.append(chunk[:keep])
-                        return b"".join(chunks)
-                    return None
-                chunks.append(chunk)
-            return b"".join(chunks)
+            # 响应读取纪律与 collector 共用 http_fetch 一份实现
+            # （审查整改，2026-12-08）：状态/字节上限/截断语义不
+            # 变，新增逐块复查 deadline——此前慢滴漏能把单个请求
+            # 拖过整轮发现预算。异常在此统一吞成 None（本模块的
+            # 失败策略与 collector 的抛异常不同，纪律共用、策略
+            # 各归其主）。文本 truncate 保留已读前段、JSON 超限
+            # 即弃的语义由 primitive 的 truncate 参数承载。
+            return read_response_bytes(resp, max_bytes=MAX_TEXT_BYTES,
+                                       deadline=deadline, truncate=truncate)
     except Exception:
         return None
 

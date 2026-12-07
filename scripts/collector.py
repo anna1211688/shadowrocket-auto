@@ -66,6 +66,7 @@ try:
         extract_display_name,
         uri_to_clash_proxy,
     )
+    from .http_fetch import read_response_bytes
 except ImportError:  # 直接以脚本运行（python scripts/collector.py）
     from uri_parse import (
         _get_dedup_key_cached,
@@ -92,6 +93,7 @@ except ImportError:  # 直接以脚本运行（python scripts/collector.py）
         extract_display_name,
         uri_to_clash_proxy,
     )
+    from http_fetch import read_response_bytes
 
 ROOT = Path(__file__).resolve().parents[1]
 SOURCES = ROOT / "config" / "sources.txt"
@@ -107,7 +109,6 @@ TIMEOUT = 3.0                 # TCP 连接超时（秒）
 MAX_LATENCY = 2.5             # 最大可接受 TCP 建连延迟（秒）
 TCP_SAMPLES = 3
 MIN_SUCCESSFUL_SAMPLES = 2
-MAX_NODES = 150               # 最终保留节点数
 MIN_PUBLISH_NODES = 8         # 发布下限：入选低于此数视为上游大面积异常，保留上一版
 MAX_WORKERS = 30
 NODE_DEADLINE = 5.0
@@ -872,8 +873,7 @@ ASIA_SPEED_DEADLINE_SECONDS = 75
 # 候选（含超额的日本、以及台/新）按实测优先补满 ASIA_TCP_QUOTA。
 ASIA_REGION_QUOTAS = {"HK": 25, "KR": 15, "JP": 30}
 # 发布位（2026-12-07 用户拍板）：实际发布数长期被多样性闸门压
-# 在约 20 个（上限 MAX_NODES=150 从不是瓶颈），用户要求扩到
-# 30。做法：多样性闸门刷掉的节点（已过测速）在深圳白名单过滤
+# 在约 20 个，用户要求扩到 30。做法：多样性闸门刷掉的节点（已过测速）在深圳白名单过滤
 # 后按原排序补回候选池，整形按合并名单全局计探索位，最终由
 # allocate_publish_slots 在 30 个发布位内按配额分配——30 就是
 # 发布名单的目标长度，供给不足时自然少于 30。
@@ -1227,27 +1227,45 @@ def load_discovery_config() -> dict:
     return validate_discovery_config(config)
 
 
-# 公开产物敏感内容守卫：质量报告只应含哈希与聚合数据，绝不能混进
-# 完整节点 URI 或密钥形状。扫描器供测试守卫使用（报告里检出即让
-# CI 变红）；模式都带足够长的尾巴，避免误伤普通词与十六进制哈希。
-_SENSITIVE_PATTERNS = {
-    "proxy_uri": re.compile(
-        r"(?:ss|ssr|vmess|vless|trojan|hysteria|hysteria2|hy2|tuic|anytls"
-        r"|socks(?:5)?)"
-        r"://[^\s\"']+"),
-    "url_userinfo": re.compile(r"https?://[^/\s:@]+:[^/@\s]+@", re.IGNORECASE),
-    "github_token": re.compile(r"(?:ghp|gho|ghu|ghs|ghr)_[A-Za-z0-9]{20,}"),
-    "github_pat": re.compile(r"github_pat_[A-Za-z0-9_]{20,}"),
-    "openai_key": re.compile(r"(?<![A-Za-z0-9])sk-[A-Za-z0-9]{20,}"),
-    "aws_key": re.compile(r"AKIA[0-9A-Z]{16}"),
-    "private_key": re.compile(r"BEGIN [A-Z ]*PRIVATE KEY"),
-}
+# 公开产物敏感内容守卫已统一到 publication_guard（唯一实现，
+# 含 find_sensitive_content 与 SENSITIVE_PATTERNS）——审查整改
+# （2026-12-08）：此处曾有一份几乎逐字相同且已漂移的副本
+# （proxy_uri 缺 IGNORECASE），生产链无人调用、只有测试在用，
+# 故删除；测试改调 publication_guard.find_sensitive_content。
+# 写入侧的第一道防线是下面的 sanitize_public_url。
 
 
-def find_sensitive_content(text: str) -> list[str]:
-    """返回文本命中的敏感模式名（去重保序）；干净文本返回空列表。"""
-    return [name for name, pattern in _SENSITIVE_PATTERNS.items()
-            if pattern.search(text)]
+_PUBLIC_URL_CREDENTIAL_PARAMS = frozenset({
+    "token", "api_key", "apikey", "access_token", "secret",
+    "password", "passwd",
+})
+
+
+def sanitize_public_url(url: str) -> str:
+    """剥离要写进公开报告的 URL 上的凭据：userinfo 与敏感查询
+    参数一律去掉，参数名口径与 publication_guard 的
+    url_query_credential 模式一致（守卫是兜底，这里是第一道）。
+
+    发现源地址可能带 ?token= / &secret=（实测有 Telegram 代理
+    分享链接被当作发现源存入，secret 就是它的凭据），原样写进
+    公开报告等于公开令牌。剥离后地址若因此失效，会按发现源的
+    空转规则自然淘汰——需要令牌才能拉的地址本就不该做公开源。
+    """
+    try:
+        parts = urllib.parse.urlsplit(url)
+    except ValueError:
+        return url
+    if not parts.scheme or not parts.netloc:
+        return url
+    netloc = parts.netloc.rsplit("@", 1)[-1]
+    query = urllib.parse.parse_qsl(parts.query, keep_blank_values=True)
+    kept = [(key, value) for key, value in query
+            if key.lower() not in _PUBLIC_URL_CREDENTIAL_PARAMS]
+    if len(kept) == len(query) and "@" not in parts.netloc:
+        return url
+    return urllib.parse.urlunsplit(
+        (parts.scheme, netloc, parts.path,
+         urllib.parse.urlencode(kept), parts.fragment))
 
 
 def load_discovered_sources() -> dict:
@@ -1268,14 +1286,19 @@ def update_discovered_sources(stored: dict, fetch_results: dict, rediscovered: s
     升为常驻发现源每轮自动抓取，不必等渠道再次发现。
     """
     stamp = now.isoformat()
-    updated = {url: dict(entry) for url, entry in stored.items() if isinstance(entry, dict)}
+    # 所有进出条目的地址先过 sanitize_public_url：存量条目可能
+    # 带历史遗留的查询凭据（写入公开报告前必须剥离，见该函数）。
+    updated = {sanitize_public_url(url): dict(entry)
+               for url, entry in stored.items() if isinstance(entry, dict)}
     for url in rediscovered:
         # 只有新建条目给时间戳；已存条目的 l 只由真实抓取刷新——此前
         # 「被再次发现」也刷新 l，没被抓取额度选中的源永远不会过期，
         # 还会挤占新发现源的抓取位置（审查整改，2026-11-21）。
-        updated.setdefault(url, {"f": stamp, "l": stamp, "ok": 0, "empty": 0})
+        updated.setdefault(sanitize_public_url(url),
+                           {"f": stamp, "l": stamp, "ok": 0, "empty": 0})
     for url, count in fetch_results.items():
-        entry = updated.setdefault(url, {"f": stamp, "l": stamp, "ok": 0, "empty": 0})
+        entry = updated.setdefault(sanitize_public_url(url),
+                                   {"f": stamp, "l": stamp, "ok": 0, "empty": 0})
         entry["l"] = stamp
         if count > 0:
             entry["ok"] = entry.get("ok", 0) + 1
@@ -1626,15 +1649,22 @@ def cn_prescreen_asia(uris, create=None, poll=None) -> tuple[list, dict]:
         if host and port:
             by_endpoint.setdefault((host, port), []).append(uri)
     endpoints = list(by_endpoint)[:CN_PRESCREEN_MAX_ENDPOINTS]
+    # 建测量与轮询共用同一个总截止（审查整改，2026-12-08）：
+    # 初版先逐个同步建完测量才起算轮询预算，Globalping 慢响应
+    # 时光建测量就能拖约 900 秒，叠加测速预算可能顶穿采集作业
+    # 的总时限、整轮白跑。超限未建的端点按未知保留（下方
+    # verdicts 里没有它，下游自然不淘汰）。
+    deadline = time.monotonic() + CN_PRESCREEN_BUDGET_SECONDS
     pending: dict[tuple, str] = {}
     for host, port in endpoints:
+        if time.monotonic() >= deadline:
+            break
         try:
             measurement_id = create(host, port)
         except Exception:
             measurement_id = None
         if measurement_id:
             pending[(host, port)] = measurement_id
-    deadline = time.monotonic() + CN_PRESCREEN_BUDGET_SECONDS
     verdicts = {endpoint: poll(mid, deadline) for endpoint, mid in pending.items()}
     dropped_endpoints = {ep for ep, verdict in verdicts.items() if verdict is False}
     kept = []
@@ -2143,8 +2173,10 @@ def source_host_is_public(url: str) -> bool:
 
 def _fetch_url_bytes(url: str, deadline: float, request_timeout=None) -> bytes:
     """共用抓取实现（fetch_source 与 _fetch_text 共用同一纪律）：
-    白名单已由调用方校验；此处负责禁重定向、只接受 200、Content-Length
-    与流式累计双重 2MB 上限、以及整轮 deadline。失败以异常抛出，由
+    白名单已由调用方校验；此处负责禁重定向，并把响应读取纪律
+    （只接受 200、Content-Length 与流式累计双重 2MB 上限、整轮
+    deadline）交给 http_fetch.read_response_bytes——与 discovery
+    共用一份实现（审查整改，2026-12-08）。失败以异常抛出，由
     调用方决定重试 (fetch_source) 还是返回 None (_fetch_text)。
     request_timeout 为 None 时按 deadline 剩余时间自行计算。
     注意：此处 requests 按主机名重新解析并连接，与 source_host_is_public
@@ -2158,27 +2190,9 @@ def _fetch_url_bytes(url: str, deadline: float, request_timeout=None) -> bytes:
     with requests.get(url, timeout=request_timeout, headers={"User-Agent": USER_AGENT}, stream=True, allow_redirects=False) as resp:
         # Redirects are disabled above; accept only a successful full response.
         # raise_for_status() does not reject 3xx when redirects are disabled.
-        if resp.status_code != 200:
-            raise ValueError(f"unexpected HTTP status: {resp.status_code}")
-        length = resp.headers.get("Content-Length")
-        try:
-            declared = int(length) if length else None
-        except ValueError:
-            # 非数字 Content-Length 是坏头不是坏源：忽略它，流式计数兜底。
-            declared = None
-        if declared is not None and declared > MAX_SOURCE_BYTES:
-            raise ValueError("source too large")
-        chunks, total = [], 0
-        for chunk in resp.iter_content(chunk_size=16384):
-            if time.monotonic() >= deadline:
-                raise TimeoutError("source deadline exceeded")
-            if not chunk:
-                continue
-            total += len(chunk)
-            if total > MAX_SOURCE_BYTES:
-                raise ValueError("source too large")
-            chunks.append(chunk)
-        return b"".join(chunks)
+        return read_response_bytes(resp, max_bytes=MAX_SOURCE_BYTES,
+                                   deadline=deadline,
+                                   reject_oversize_length=True)
 
 
 def fetch_source(url: str) -> list[str]:
@@ -2846,7 +2860,10 @@ def main():
           f"新节点 {slot_stats['new']}/{PUBLISH_NEW_SLOTS}"
           f"（可用 {slot_stats['new_available']}），"
           f"补位 {slot_stats['backfill']}，共 {len(ranked_nodes)} 个")
-    selected = [uri for uri, _ in ranked_nodes[:MAX_NODES]]
+    # ranked_nodes 已由 allocate_publish_slots 封顶到发布位目标
+    # 数，此处全量即最终名单（旧 MAX_NODES=150 截断永不触发、
+    # 纯属误导，审查整改 2026-12-08 删除）。
+    selected = [uri for uri, _ in ranked_nodes]
     # 漏斗末段：最终发布名单里的亚洲数（口径与发布位配额一致：
     # 本轮实测出口 → 历史实测 → 备注推测）。
     stats["asia_funnel"]["published_asia"] = sum(

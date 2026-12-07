@@ -8,6 +8,7 @@ import unittest
 from unittest.mock import patch
 
 from scripts import collector
+from scripts import publication_guard
 
 
 class SubscriptionParsingTests(unittest.TestCase):
@@ -996,6 +997,23 @@ class CnPrescreenTests(unittest.TestCase):
         self.assertEqual(stats["unreachable_endpoints"], 1)
         self.assertEqual(stats["dropped_nodes"], 1)
 
+    def test_create_phase_shares_the_poll_deadline(self):
+        # 审查整改（2026-12-08）：建测量与轮询共用一个总截止；
+        # 预算耗尽后不再新建测量，未建的一律按未知保留。
+        asia = ["trojan://pw@203.0.113.2:443#kr-a"]
+        creates = []
+
+        def fake_create(host, port):
+            creates.append((host, port))
+            return "m-1"
+
+        with unittest.mock.patch.object(collector, "CN_PRESCREEN_BUDGET_SECONDS", 0):
+            kept, stats = collector.cn_prescreen_asia(
+                asia, create=fake_create, poll=lambda mid, dl: True)
+        self.assertEqual(creates, [])
+        self.assertEqual(kept, asia)
+        self.assertEqual(stats["checked"], 0)
+
 
 class WsTransportTests(unittest.TestCase):
     """WS 传输排除（2026-12-08 用户拍板，只恢复这一条）。"""
@@ -1277,32 +1295,63 @@ class SensitiveContentGuardTests(unittest.TestCase):
     def test_committed_quality_report_is_clean(self):
         import pathlib
         report = pathlib.Path(__file__).resolve().parent.parent / "docs" / "quality_report.json"
-        hits = collector.find_sensitive_content(
+        hits = publication_guard.find_sensitive_content(
             report.read_text(encoding="utf-8"))
         self.assertEqual(hits, [])
 
     def test_detects_proxy_uri_and_tokens(self):
-        self.assertIn("proxy_uri", collector.find_sensitive_content(
+        self.assertIn("proxy_uri", publication_guard.find_sensitive_content(
             "leak ss://YWVzLTI1Ni1nY206cHc@1.2.3.4:8388#x"))
-        self.assertIn("proxy_uri", collector.find_sensitive_content(
+        self.assertIn("proxy_uri", publication_guard.find_sensitive_content(
             "vless://uuid@host:443?security=reality"))
-        self.assertIn("github_token", collector.find_sensitive_content(
+        self.assertIn("github_token", publication_guard.find_sensitive_content(
             "ghp_" + "A" * 36))
-        self.assertIn("private_key", collector.find_sensitive_content(
+        self.assertIn("private_key", publication_guard.find_sensitive_content(
             "-----BEGIN RSA PRIVATE KEY-----"))
 
     def test_no_false_positive_on_hashes_and_words(self):
         clean = ('{"node": "9f86d081884c7d659a2feaa0c55ad015",'
                  ' "note": "task-based ranking, risk-free"}')
-        self.assertEqual(collector.find_sensitive_content(clean), [])
+        self.assertEqual(publication_guard.find_sensitive_content(clean), [])
 
     def test_detects_socks_hysteria_and_userinfo(self):
-        self.assertIn("proxy_uri", collector.find_sensitive_content(
+        self.assertIn("proxy_uri", publication_guard.find_sensitive_content(
             "socks://user:pass@1.2.3.4:1080"))
-        self.assertIn("proxy_uri", collector.find_sensitive_content(
+        self.assertIn("proxy_uri", publication_guard.find_sensitive_content(
             "hysteria://host:443?auth=secret"))
-        self.assertIn("url_userinfo", collector.find_sensitive_content(
+        self.assertIn("url_userinfo", publication_guard.find_sensitive_content(
             "http://user:pass@example.org:8080/list"))
+
+    def test_query_credential_pattern_pending_until_report_is_clean(self):
+        # 查询凭据模式（url_query_credential）等已提交报告被写入
+        # 前剥离洗过一轮后再加，见 publication_guard 里的注释；
+        # 此处先锚定良性参数不误伤。
+        self.assertEqual(publication_guard.find_sensitive_content(
+            '"https://t.me/proxy?server=1.2.3.4&port=443"'), [])
+
+
+class SanitizePublicUrlTests(unittest.TestCase):
+    """写入公开报告前的 URL 凭据剥离（2026-12-08 审查整改）。"""
+
+    def test_strips_query_credentials_and_userinfo(self):
+        self.assertEqual(
+            collector.sanitize_public_url(
+                "https://t.me/proxy?server=1.2.3.4&port=443&secret=ddaa"),
+            "https://t.me/proxy?server=1.2.3.4&port=443")
+        self.assertEqual(
+            collector.sanitize_public_url("https://user:pw@example.com/sub?token=t1&x=1"),
+            "https://example.com/sub?x=1")
+
+    def test_clean_url_untouched(self):
+        url = "https://raw.githubusercontent.com/a/b/main/sub.txt"
+        self.assertEqual(collector.sanitize_public_url(url), url)
+
+    def test_discovered_sources_are_stored_sanitized(self):
+        now = collector.datetime.datetime(2026, 12, 8, tzinfo=collector.datetime.timezone.utc)
+        stored = {"https://example.com/s?api_key=K": {"f": now.isoformat(), "l": now.isoformat(), "ok": 1, "empty": 0}}
+        out = collector.update_discovered_sources(stored, {}, set(), now)
+        self.assertIn("https://example.com/s", out)
+        self.assertNotIn("https://example.com/s?api_key=K", out)
 
 
 class DoubaoHardeningTests(unittest.TestCase):
