@@ -59,6 +59,8 @@ https://raw.githubusercontent.com/sunmiao4458/free-proxy-airport/main/docs/clash
 https://leidahub.top/v2ray.txt
 # leidahub 日本专用文件（同主机，2026-12-06 用户批准追加；实测 319 条全日本标注、189 个独立端点，其中 181 个不在 v2ray.txt 里）
 https://leidahub.top/by-country/japan.txt
+# fuzhang.net 聚合订阅（HackG 自用、每小时更新；2026-12-09 用户批准试跑；实测 500 条、477 去重、亚洲标注 73 个）
+https://fuzhang.net/proxy/shadowrocket.txt
 
 # 注：chenzhihan1751-cyber/node-sub-zixf 曾于 2026-12-06 试跑约 6 轮，
 # 报告中无任何候选/发布贡献痕迹，用户裁定删除，不再加入。

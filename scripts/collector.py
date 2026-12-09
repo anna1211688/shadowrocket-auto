@@ -2234,10 +2234,17 @@ def test_node(line: str):
 # 试跑观察）。实测 v2ray.txt 500 节点、亚洲 106（港 28/新 27/韩 21/
 # 台 19/日 11），与 free18 端点重叠仅 12；radarhub.top 是它的镜像，
 # 不重复加。只取 v2ray.txt（URI 列表），clash.yaml 是同一批节点。
+# fuzhang.net：HackG 自用聚合（自述爬取免费节点、每小时更新），
+# 2026-12-09 用户批准加入（普通源，试跑观察）。实测 shadowrocket.txt
+# 500 条、去重 477，与节点池历史重叠 39%，亚洲标注 73（其中 35 个
+# 系统未见）。只取 shadowrocket.txt（base64 URI 列表）；同目录
+# clash.yaml / nodes.txt 是同一批节点的其他格式，不重复加。帖子里的
+# cfnext pages.dev 订阅链接已 404，不用。
 EXTRA_SOURCE_HOSTS = {"aa.mibei77.com", "tian.zmxoo.xyz",
                       "node.freeclashnode.com", "www.freeclashnode.com",
                       "blog.banyunxiaoxi.icu", "t.me",
                       "sfdr.zaixianyouxi.dpdns.org", "leidahub.top",
+                      "fuzhang.net",
                       # jsdelivr：仅作 GitHub 源的镜像备用地址（出现在
                       # source_fallbacks.json 里），2026-12-02 用户批准
                       # 备用地址方案时一并批准。
