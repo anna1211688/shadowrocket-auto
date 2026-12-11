@@ -855,6 +855,16 @@ ASIA_TCP_QUOTA = 80
 PUBLISH_ASIA_SLOTS = 15
 PUBLISH_VETERAN_SLOTS = 10
 PUBLISH_NEW_SLOTS = 5
+# 新节点探索名额（2026-12-11 用户拍板）：实测 36 小时内新面孔
+# 1,780 个只有 14 个通过过测速、发布端新节点桶连续为 0——
+# 测速名单 200 席被老兵与亚洲通道占满，新节点排不上号，池子
+# 只剩老兵在老化。TCP 名单尾部划 40 席给从未通过测速的新面
+# 孔（本轮首见优先，其次首见 ≤72 小时且 p=0 者按首见倒序），
+# 从尾部换出非亚洲、非实测认证的条目（与亚洲保底同一换人
+# 口径），总名单仍 200、测速预算不变。WS 传输不占探索席
+# （发布端必被滤除，测了也白测；其余通道照旧可进）。
+NEW_EXPLORE_QUOTA = 40
+NEW_EXPLORE_MAX_AGE_HOURS = 72
 # 亚洲通道的单节点测速截止（秒）：测速跑在 GitHub 的欧美 runner
 # 上，亚洲出口建隧道 + 三次采样下载更容易撞上 speedtest 的默认
 # 45 秒绝对截止；亚洲短名单节点单独放宽到 75 秒，其余节点不变。
@@ -961,6 +971,26 @@ def apply_field_evidence_shaping(ranked_nodes, field_networks=None):
     return kept, stats
 
 
+def publish_bucket(uri, result, history, now) -> str:
+    """发布位归桶（亚洲 → 老兵 → 新节点，互斥）：亚洲判定与既有
+    口径一致（本轮实测出口 egress_region → 历史 r → 备注推测）；
+    老兵沿用 is_veteran 定义，不满足老兵条件的都算新节点。
+    allocate_publish_slots 与稳定性门豁免共用同一分类，避免两处
+    口径漂移。"""
+    measured = result.get("egress_region") or (
+        history.get(history_key(uri)) or {}).get("r")
+    if measured:
+        region = measured
+    else:
+        inferred = infer_region(uri)
+        region = inferred if inferred != "OTHER" else None
+    if region in ASIA_REGIONS:
+        return "asia"
+    if is_veteran(history.get(history_key(uri)), now):
+        return "veterans"
+    return "new"
+
+
 def allocate_publish_slots(ranked_nodes, history, now):
     """发布位配额分配（2026-12-07 用户拍板，2026-12-08 调整）：
     30 个发布位按亚洲 15 / 老兵 10 / 新节点 5 分配，返回
@@ -976,23 +1006,9 @@ def allocate_publish_slots(ranked_nodes, history, now):
     PUBLISH_LIST_TARGET 为准，不因某类缺货而缩水。输出恢复
     发布排序。统计给出每桶可用数与实得数，缺货一眼可见。
     """
-    def region_of(item):
-        uri, result = item
-        measured = result.get("egress_region") or (
-            history.get(history_key(uri)) or {}).get("r")
-        if measured:
-            return measured
-        inferred = infer_region(uri)
-        return inferred if inferred != "OTHER" else None
-
     buckets = {"asia": [], "veterans": [], "new": []}
     for item in ranked_nodes:
-        if region_of(item) in ASIA_REGIONS:
-            buckets["asia"].append(item)
-        elif is_veteran(history.get(history_key(item[0])), now):
-            buckets["veterans"].append(item)
-        else:
-            buckets["new"].append(item)
+        buckets[publish_bucket(item[0], item[1], history, now)].append(item)
     quotas = {"asia": PUBLISH_ASIA_SLOTS,
               "veterans": PUBLISH_VETERAN_SLOTS,
               "new": PUBLISH_NEW_SLOTS}
@@ -1081,6 +1097,29 @@ def passes_stability_gate(entry: dict | None) -> bool:
     if window is not None:
         return bin(window).count("1") >= 2
     return entry.get("p", 0) >= 2 or entry.get("s", 0) >= 2
+
+
+def apply_stability_gate(ranked_nodes, history, now):
+    """稳定性门槛过滤，返回 (保留名单, 暂扣数, 新节点豁免数)。
+
+    新节点桶豁免（2026-12-11 用户拍板）：发布位给新节点留了
+    5 个探索席，但 2/3 轮门槛在实际 1.5–2 小时一轮的调度下
+    要求新节点跨四到六小时连过两次测速，探索席连续多轮为 0。
+    新节点本轮通过测速即可进发布候选（探索席本就是试错位，
+    弱节点有故障转移组兜底）；亚洲与老兵仍严格执行 2/3 轮。
+    豁免数单列统计，逐轮可观测探索席的实际供给。"""
+    kept: list = []
+    held = 0
+    exempted = 0
+    for uri, result in ranked_nodes:
+        if passes_stability_gate(history.get(history_key(uri))):
+            kept.append((uri, result))
+        elif publish_bucket(uri, result, history, now) == "new":
+            kept.append((uri, result))
+            exempted += 1
+        else:
+            held += 1
+    return kept, held, exempted
 
 
 def load_priority_sources() -> set:
@@ -1442,7 +1481,9 @@ def select_speed_shortlist(alive: list[tuple], udp_candidates: list[str], seed: 
     组内先保优先节点——「老兵」（见 is_veteran）与优先源节点，按历史
     测通轮次、测活轮次排序；余量再按小时种子轮换抽取：alive 已按
     延迟排序，轮换让每小时被测的是不同切片（切片内仍按延迟优先），
-    避免长期只测同一批新面孔。
+    避免长期只测同一批新面孔。亚洲保底之后再换入新节点探索名额
+    （NEW_EXPLORE_QUOTA，2026-12-11），诊断计数一并经第三个
+    返回值进报告。
     """
     if seed is None:
         seed = int(time.time() // 3600)
@@ -1581,6 +1622,65 @@ def select_speed_shortlist(alive: list[tuple], udp_candidates: list[str], seed: 
                 tcp_shortlist = keep + candidates[:min(need, room)]
                 floor_debug["added"] = min(need, room)
                 floor_debug["dropped"] = dropped
+    # 新节点探索名额（2026-12-11 用户拍板，见 NEW_EXPLORE_QUOTA
+    # 注释）：亚洲保底之后再从尾部换入从未通过测速的新面孔。
+    # 换出保护与亚洲保底一致（实测认证网段 + 亚洲条目），被换出
+    # 的是名单尾部的低优先级条目（多为老兵复测与轮换切片）。
+    in_list = set(tcp_shortlist)
+
+    def explore_candidate(entry: tuple) -> tuple | None:
+        """探索候选排序键：本轮首见（无历史条目）最优先，其次
+        首见 ≤72 小时且从未测通者按首见倒序；不合格返回 None。
+        同键保持 alive 的延迟顺序（排序稳定）。"""
+        line = entry[0]
+        if line in in_list or is_ws_transport(line):
+            return None
+        record = history.get(history_key(line))
+        if record is None:
+            return (0, 0.0)
+        if record.get("p", 0) > 0:
+            return None
+        if _history_age_hours(record, now) > NEW_EXPLORE_MAX_AGE_HOURS:
+            return None
+        try:
+            first = datetime.datetime.fromisoformat(record["f"])
+        except (KeyError, TypeError, ValueError):
+            return None
+        if first.tzinfo is None:
+            first = first.replace(tzinfo=datetime.timezone.utc)
+        return (1, -first.timestamp())
+
+    explore_pool = [(key, entry) for entry in alive
+                    if (key := explore_candidate(entry)) is not None]
+    explore_pool.sort(key=lambda pair: pair[0])
+    explore_lines = [entry[0] for _, entry in explore_pool]
+    explore_need = min(NEW_EXPLORE_QUOTA, len(explore_lines))
+    explore_added = 0
+    explore_dropped = 0
+    if explore_need:
+        if len(tcp_shortlist) + explore_need <= SPEED_TCP_LIMIT:
+            tcp_shortlist = tcp_shortlist + explore_lines[:explore_need]
+            explore_added = explore_need
+        else:
+            protected = {e[0] for e in alive
+                         if is_field_verified(e[0], field_networks)}
+            keep: list[str] = []
+            for line in reversed(tcp_shortlist):
+                if (explore_dropped < explore_need
+                        and line not in protected
+                        and known_region(line) not in ASIA_REGIONS):
+                    explore_dropped += 1
+                    continue
+                keep.append(line)
+            keep.reverse()
+            room = SPEED_TCP_LIMIT - len(keep)
+            explore_added = min(explore_need, room)
+            tcp_shortlist = keep + explore_lines[:explore_added]
+    floor_debug.update({
+        "explore_candidates": len(explore_lines),
+        "explore_added": explore_added,
+        "explore_dropped": explore_dropped,
+    })
     # UDP 名单：保送源节点与老兵优先（与 TCP 侧同一存活逻辑），其余
     # 按小时种子轮换，让新面孔也有被测到的机会。
     def udp_pref_rank(line: str) -> tuple:
@@ -2981,23 +3081,25 @@ def main():
         print(f"大陆实测整形：未达标 Vision 超探索位滤除 {shaping_stats['vision_exploration_dropped']} 个、"
               f"HY2 超封顶滤除 {shaping_stats['hy2_capped']} 个、"
               f"未认证 SS 超探索位滤除 {shaping_stats['ss_exploration_dropped']} 个，保留 {len(ranked_nodes)} 个")
-    # 稳定性门槛（2026-12-08 用户拍板）：最近 3 轮至少 2 轮通过
-    # 测速才发布，新节点首轮通过先观察——免费节点最大的死法是
-    # 「昙花一现」，单轮通过就上架等于把出勤率赌在运气上。门槛
-    # 后若不足发布下限，本轮放宽为全量并记 relaxed：门槛不能
-    # 把订阅冻死在旧版上，残缺名单另有发布下限兜底。
-    gate_kept = [(uri, result) for uri, result in ranked_nodes
-                 if passes_stability_gate(history.get(history_key(uri)))]
-    gate_held = len(ranked_nodes) - len(gate_kept)
+    # 稳定性门槛（2026-12-08 用户拍板，2026-12-11 修订）：最近
+    # 3 轮至少 2 轮通过测速才发布——免费节点最大的死法是「昙花
+    # 一现」，单轮通过就上架等于把出勤率赌在运气上。但新节点桶
+    # 豁免（见 apply_stability_gate）：探索席连续为 0 证明门槛
+    # 把新血掐死在门口，亚洲与老兵仍严格执行。门槛后若不足发
+    # 布下限，本轮放宽为全量并记 relaxed：门槛不能把订阅冻死
+    # 在旧版上，残缺名单另有发布下限兜底。
+    gate_kept, gate_held, gate_exempted = apply_stability_gate(
+        ranked_nodes, history, run_now)
     gate_relaxed = False
     if len(gate_kept) >= MIN_PUBLISH_NODES:
         ranked_nodes = gate_kept
     elif gate_held:
         gate_relaxed = True
-    stats["stability_gate"] = {"held": gate_held, "relaxed": gate_relaxed}
+    stats["stability_gate"] = {"held": gate_held, "relaxed": gate_relaxed,
+                               "new_exempted": gate_exempted}
     stats["asia_stages"]["after_stability_gate"] = asia_stage_breakdown(ranked_nodes, history)
-    if gate_held:
-        print(f"稳定性门槛：暂扣首轮通过的新节点 {gate_held} 个"
+    if gate_held or gate_exempted:
+        print(f"稳定性门槛：暂扣 {gate_held} 个、新节点豁免 {gate_exempted} 个"
               f"（{'本轮供给不足已放宽' if gate_relaxed else '保留 ' + str(len(ranked_nodes)) + ' 个'}）")
     pre_slot_nodes = list(ranked_nodes)
     # 发布位配额分配（2026-12-07 用户拍板，2026-12-08 调整）：
