@@ -381,6 +381,8 @@ class CnTierTests(unittest.TestCase):
         self.assertFalse(collector.cdn_fronted("trojan://secret@example.com:443"))
 
     def test_shortlist_respects_tier_quotas(self):
+        import datetime as dt
+        now = dt.datetime(2026, 12, 11, tzinfo=dt.timezone.utc)
         alive = []
         for i in range(110):
             alive.append(self._entry(f"vless://uuid@104.16.10.{i % 250 + 1}:443?security=tls", "vless"))
@@ -392,7 +394,13 @@ class CnTierTests(unittest.TestCase):
         for i in range(50):
             alive.append(self._entry(f"ss://{ss_userinfo}@c{i}.example:8388", "ss"))
         udp = [f"hy2://secret@u{i}.example:443" for i in range(25)]
-        tcp, udp_short, _floor = collector.select_speed_shortlist(alive, udp, seed=1)
+        # 全部做成已测通过的老节点：本测试只验档位配额，不让
+        # 新节点探索名额（2026-12-11）换动尾部构成。
+        history = {collector.history_key(entry[0]): {
+            "f": (now - dt.timedelta(days=3)).isoformat(),
+            "l": now.isoformat(), "a": 30, "p": 10} for entry in alive}
+        tcp, udp_short, _floor = collector.select_speed_shortlist(
+            alive, udp, seed=1, history=history, now=now)
         tiers = [collector.cn_tier(line) for line in tcp]
         self.assertEqual(len(tcp), 200)
         self.assertEqual(sum(1 for line in tcp if collector.cdn_fronted(line)), 100)
@@ -639,6 +647,113 @@ class CnTierTests(unittest.TestCase):
         self.assertTrue(collector.passes_stability_gate({"p": 3}))
         self.assertFalse(collector.passes_stability_gate({"p": 1}))
         self.assertFalse(collector.passes_stability_gate(None))
+
+    def test_stability_gate_new_bucket_exemption(self):
+        # 新节点桶豁免（2026-12-11）：首轮通过的新节点直接进发布
+        # 候选；亚洲与老兵首轮通过仍暂扣；新节点已满足 2/3 轮的
+        # 按正常通过计，不算豁免。
+        import datetime as dt
+        now = dt.datetime(2026, 12, 11, tzinfo=dt.timezone.utc)
+        new_first = "trojan://pw@new1.example:443"
+        new_twice = "trojan://pw@new2.example:443"
+        asia_first = "trojan://pw@asia1.example:443"
+        veteran_return = "trojan://pw@vet1.example:443"
+        history = {
+            collector.history_key(new_first): {
+                "f": (now - dt.timedelta(hours=1)).isoformat(),
+                "l": now.isoformat(), "a": 1, "p": 1, "w": 0b001},
+            collector.history_key(new_twice): {
+                "f": (now - dt.timedelta(hours=5)).isoformat(),
+                "l": now.isoformat(), "a": 3, "p": 2, "w": 0b011},
+            collector.history_key(asia_first): {
+                "f": (now - dt.timedelta(hours=1)).isoformat(),
+                "l": now.isoformat(), "a": 1, "p": 1, "w": 0b001},
+            collector.history_key(veteran_return): {
+                "f": (now - dt.timedelta(days=3)).isoformat(),
+                "l": now.isoformat(), "a": 30, "p": 10, "w": 0b001},
+        }
+        ranked = [(new_first, {}), (new_twice, {}),
+                  (asia_first, {"egress_region": "JP"}),
+                  (veteran_return, {})]
+        kept, held, exempted = collector.apply_stability_gate(
+            ranked, history, now)
+        kept_uris = [uri for uri, _ in kept]
+        self.assertEqual(kept_uris, [new_first, new_twice])
+        self.assertEqual(held, 2)
+        self.assertEqual(exempted, 1)
+
+    def test_shortlist_exploration_quota_swaps_in_new_nodes(self):
+        # 新节点探索名额（2026-12-11）：名单被老兵饱和时，尾部
+        # 40 席换给本轮首见的新面孔（按 alive 延迟顺序），总长不变。
+        import datetime as dt
+        now = dt.datetime(2026, 12, 11, tzinfo=dt.timezone.utc)
+        ss_userinfo = base64.urlsafe_b64encode(b"aes-128-gcm:secret").decode().rstrip("=")
+        alive = []
+        veterans = [f"ss://{ss_userinfo}@c{i}.example:8388" for i in range(250)]
+        for line in veterans:
+            alive.append(self._entry(line, "ss"))
+        new_lines = [f"ss://{ss_userinfo}@new{i}.example:8388" for i in range(50)]
+        for line in new_lines:
+            alive.append(self._entry(line, "ss"))
+        history = {}
+        for line in veterans:
+            history[collector.history_key(line)] = {
+                "f": (now - dt.timedelta(days=3)).isoformat(),
+                "l": now.isoformat(), "a": 30, "p": 10,
+            }
+        tcp, _, floor = collector.select_speed_shortlist(
+            alive, [], seed=1, history=history, now=now)
+        self.assertEqual(len(tcp), collector.SPEED_TCP_LIMIT)
+        self.assertEqual(floor.get("explore_candidates"), 50)
+        self.assertEqual(floor.get("explore_added"), collector.NEW_EXPLORE_QUOTA)
+        self.assertEqual(floor.get("explore_dropped"), collector.NEW_EXPLORE_QUOTA)
+        for line in new_lines[:collector.NEW_EXPLORE_QUOTA]:
+            self.assertIn(line, tcp)
+        for line in new_lines[collector.NEW_EXPLORE_QUOTA:]:
+            self.assertNotIn(line, tcp)
+
+    def test_shortlist_exploration_eligibility(self):
+        # 探索候选资格：WS 传输、已测通过、首见超 72 小时者不占
+        # 探索席；首见 72 小时内从未测通与本轮首见者合格。
+        import datetime as dt
+        now = dt.datetime(2026, 12, 11, tzinfo=dt.timezone.utc)
+        ss_userinfo = base64.urlsafe_b64encode(b"aes-128-gcm:secret").decode().rstrip("=")
+        alive = []
+        veterans = [f"ss://{ss_userinfo}@c{i}.example:8388" for i in range(250)]
+        for line in veterans:
+            alive.append(self._entry(line, "ss"))
+        ws_line = "vless://uuid@ws1.example:443?type=ws&security=tls&host=ws1.example&path=%2F"
+        passed_line = f"ss://{ss_userinfo}@passed1.example:8388"
+        stale_line = f"ss://{ss_userinfo}@stale1.example:8388"
+        young_line = f"ss://{ss_userinfo}@young1.example:8388"
+        fresh_line = f"ss://{ss_userinfo}@fresh1.example:8388"
+        alive.append(self._entry(ws_line, "vless"))
+        for line in (passed_line, stale_line, young_line, fresh_line):
+            alive.append(self._entry(line, "ss"))
+        self.assertTrue(collector.is_ws_transport(ws_line))
+        history = {}
+        for line in veterans:
+            history[collector.history_key(line)] = {
+                "f": (now - dt.timedelta(days=3)).isoformat(),
+                "l": now.isoformat(), "a": 30, "p": 10,
+            }
+        history[collector.history_key(passed_line)] = {
+            "f": (now - dt.timedelta(hours=2)).isoformat(),
+            "l": now.isoformat(), "a": 2, "p": 1}
+        history[collector.history_key(stale_line)] = {
+            "f": (now - dt.timedelta(hours=100)).isoformat(),
+            "l": now.isoformat(), "a": 9, "p": 0}
+        history[collector.history_key(young_line)] = {
+            "f": (now - dt.timedelta(hours=1)).isoformat(),
+            "l": now.isoformat(), "a": 1, "p": 0}
+        tcp, _, floor = collector.select_speed_shortlist(
+            alive, [], seed=1, history=history, now=now)
+        self.assertEqual(floor.get("explore_candidates"), 2)
+        self.assertEqual(floor.get("explore_added"), 2)
+        self.assertIn(young_line, tcp)
+        self.assertIn(fresh_line, tcp)
+        self.assertNotIn(passed_line, tcp)
+        self.assertNotIn(stale_line, tcp)
 
     def test_history_prunes_stale_entries(self):
         import datetime as dt
